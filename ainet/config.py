@@ -29,7 +29,10 @@ class Config:
 
 def load_config(path: Path | None = None) -> Config:
     path = path or Path.home() / ".ainet" / "config.toml"
-    data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"invalid TOML in {path}: {e}") from e
     if os.environ.get("AINET_REPO"):
         data["repo"] = os.environ["AINET_REPO"]
     for key in ("repo", "answer_model", "embed_model"):

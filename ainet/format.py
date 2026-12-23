@@ -17,7 +17,8 @@ class Post:
 def _render(marker: str, fields: dict[str, str], text: str) -> str:
     # Collapse whitespace so a value cannot add header lines or end the header early.
     header = [f"{key}: {' '.join(value.split())}" for key, value in fields.items()]
-    return "\n".join([marker, *header, "---", text])
+    # The blank line stops GitHub rendering the header as a heading.
+    return "\n".join([marker, *header, "", "---", text])
 
 
 def render_question(text: str, expires_days: int = 90) -> str:

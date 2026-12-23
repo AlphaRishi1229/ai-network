@@ -42,6 +42,12 @@ def test_missing_required_key_is_named(tmp_path, key):
         load_config(tmp_path / "config.toml")
 
 
+def test_invalid_toml_names_the_file(tmp_path):
+    (tmp_path / "config.toml").write_text("repo = ")
+    with pytest.raises(ConfigError, match="config.toml"):
+        load_config(tmp_path / "config.toml")
+
+
 def test_default_path_is_under_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     with pytest.raises(ConfigError, match="repo"):  # no file yet

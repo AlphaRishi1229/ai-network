@@ -32,6 +32,16 @@ def test_crlf_body_from_the_web_editor_parses():
     assert (p.kind, p.text) == ("question", "a\nb")
 
 
+def test_blank_line_before_separator_so_github_shows_no_heading():
+    for body in (render_question("q"), render_answer("a", model="m", sources=[], donated=False)):
+        assert "\n\n---\n" in body and "\n\n\n" not in body
+
+
+def test_body_without_the_blank_line_still_parses():
+    p = parse_post(f"{MARKER_Q}\nexpires-days: 30\n---\nq")
+    assert (p.fields, p.text) == ({"expires-days": "30"}, "q")
+
+
 def test_plain_chat_is_ignored():
     assert parse_post("thanks, this helped!") is None
 
