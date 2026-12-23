@@ -1,0 +1,2 @@
+# Trusted members, one GitHub login per line. Only these logins get answers and have their reactions counted.
+alpharishi1229
