@@ -1,6 +1,6 @@
 import pytest
 
-from ainet.gh import GitHub, GitHubError
+from ainet.gh import GitHub, GitHubError, default_run
 
 
 class Fake:
@@ -100,3 +100,8 @@ def test_failure_raises_with_stderr(fake):
     with pytest.raises(GitHubError, match="rate limit"):
         GitHub("o/r", run=fake).viewer()
     assert len(fake.calls) == 1
+
+
+def test_missing_gh_is_one_clear_error():
+    with pytest.raises(GitHubError, match=r"GitHub CLI \(`gh`\) was not found"):
+        default_run(["ainet-no-such-program"])

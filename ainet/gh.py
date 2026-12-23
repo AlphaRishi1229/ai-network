@@ -15,7 +15,10 @@ class GitHubError(Exception):
 
 
 def default_run(argv: list[str]) -> tuple[int, str, str]:
-    done = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8")
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8")
+    except FileNotFoundError as e:
+        raise GitHubError("the GitHub CLI (`gh`) was not found: install it and log in with `gh auth login`") from e
     return done.returncode, done.stdout, done.stderr
 
 
