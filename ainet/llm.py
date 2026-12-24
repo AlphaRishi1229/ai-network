@@ -1,0 +1,76 @@
+"""The member's local Ollama server: text in, text or a vector out. No tools are ever sent."""
+
+import http.client
+import json
+import urllib.error
+import urllib.request
+
+from ainet.config import Config
+
+MAX_QUESTION_CHARS = 2000
+MAX_REFERENCES = 3
+MAX_REFERENCE_CHARS = 1200
+CONTEXT_TOKENS = 8192
+
+
+class ModelUnavailable(Exception):
+    pass
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+
+def build_opener() -> urllib.request.OpenerDirector:
+    # The empty ProxyHandler replaces the default one, which reads proxies from the environment.
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+
+def default_post(url: str, payload: dict, timeout: float) -> dict:
+    request = urllib.request.Request(url, json.dumps(payload).encode(), {"Content-Type": "application/json"})
+    with build_opener().open(request, timeout=timeout) as reply:
+        return json.load(reply)
+
+
+def _unexpected(url: str) -> ModelUnavailable:
+    return ModelUnavailable(f"the model server at {url} sent an unexpected reply")
+
+
+def _call(url: str, payload: dict, timeout: float, post) -> dict:
+    try:
+        reply = post(url, payload, timeout)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            model = payload["model"]
+            raise ModelUnavailable(f"model {model} is not installed: run `ollama pull {model}`") from e
+        raise ModelUnavailable(f"the model server at {url} answered HTTP {e.code}") from e
+    except OSError as e:
+        raise ModelUnavailable(f"cannot reach the model server at {url}: start Ollama") from e
+    except (ValueError, http.client.HTTPException) as e:  # not JSON, or cut off
+        raise _unexpected(url) from e
+    if not isinstance(reply, dict):
+        raise _unexpected(url)
+    return reply
+
+
+def embed(text: str, cfg: Config, post=default_post) -> list[float]:
+    url = cfg.ollama_url + "/api/embed"
+    vectors = _call(url, {"model": cfg.embed_model, "input": text}, cfg.answer_timeout_s, post).get("embeddings")
+    vec = vectors[0] if isinstance(vectors, list) and vectors else None
+    if not (isinstance(vec, list) and vec and all(isinstance(x, (int, float)) for x in vec)):
+        raise _unexpected(url)
+    return vec
+
+
+# shortcut: no OS sandbox around the model runner, acceptable for invited members only; add one before admitting strangers
+def generate(prompt: str, cfg: Config, post=default_post) -> str:
+    url = cfg.ollama_url + "/api/generate"
+    payload = {
+        "model": cfg.answer_model, "prompt": prompt, "stream": False, "think": False,
+        "options": {"num_predict": cfg.answer_max_tokens, "num_ctx": CONTEXT_TOKENS},
+    }
+    text = _call(url, payload, cfg.answer_timeout_s, post).get("response")
+    if not isinstance(text, str):
+        raise _unexpected(url)
+    return text.strip()

@@ -1,10 +1,12 @@
 """Fixtures and helpers shared by the tests. Later tasks extend this file."""
 
 import copy
+import hashlib
 from types import SimpleNamespace
 
 import pytest
 
+from ainet.config import Config
 from ainet.format import parse_post, title_for
 from ainet.gh import REACTIONS, GitHubError
 from ainet.store import Answer, Question, Reaction, Store
@@ -170,3 +172,68 @@ class FakeGitHub:
 @pytest.fixture
 def fake_gh():
     return FakeGitHub()
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    return Config(
+        repo="o/r", answer_model="m", embed_model="e",
+        db_path=tmp_path / "library.db", asks_log=tmp_path / "asks.jsonl",
+    )
+
+
+class FakePost:
+    """Stands in for `ainet.llm.default_post`, replying in Ollama's shapes."""
+
+    def __init__(self):
+        self.calls, self.prompts = [], []
+        self._replies, self._vectors, self._texts = [], [], []
+        self._failures, self._generate_failures = [], []
+        self._all_equal = False
+
+    @staticmethod
+    def vector(text):
+        # One component per bit of the hash: unit length, and different texts come out nearly orthogonal.
+        bits = int.from_bytes(hashlib.sha256(text.encode()).digest(), "big")
+        return [(1 if bits >> i & 1 else -1) / 16 for i in range(256)]
+
+    def reply(self, raw):
+        self._replies.append(raw)
+
+    def reply_embedding(self, vec):
+        self._vectors.append(vec)
+
+    def reply_text(self, text):
+        self._texts.append(text)
+
+    def fail_once(self, exc):
+        self._failures.append(exc)
+
+    def fail_generate_once(self, exc):
+        self._generate_failures.append(exc)
+
+    def set_all_vectors_equal(self):
+        self._all_equal = True
+
+    def __call__(self, url, payload, timeout):
+        self.calls.append((url, payload, timeout))
+        generating = url.endswith("/api/generate")
+        assert generating or url.endswith("/api/embed"), url
+        if generating:
+            self.prompts.append(payload["prompt"])
+        if self._failures:
+            raise self._failures.pop(0)
+        if generating and self._generate_failures:
+            raise self._generate_failures.pop(0)
+        if self._replies:
+            return self._replies.pop(0)
+        if generating:
+            return {"response": self._texts.pop(0) if self._texts else "model answer"}
+        if self._vectors:
+            return {"embeddings": [self._vectors.pop(0)]}
+        return {"embeddings": [self.vector("" if self._all_equal else payload["input"])]}
+
+
+@pytest.fixture
+def fake_post():
+    return FakePost()

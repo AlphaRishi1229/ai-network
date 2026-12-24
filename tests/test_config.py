@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from ainet.config import ConfigError, load_config
+from ainet.config import Config, ConfigError, load_config
 
 MINIMAL = 'repo = "o/r"\nanswer_model = "m"\nembed_model = "e"\n'
 
@@ -18,8 +18,9 @@ def test_defaults(tmp_path):
     assert (c.repo, c.max_answers, c.expiry_days, c.daily_cap_per_asker) == ("o/r", 3, 90, 10)
     assert (c.answer_max_tokens, c.answer_timeout_s, c.poll_seconds, c.match_threshold) == (800, 300, 90, 0.80)
     assert c.ollama_url == "http://127.0.0.1:11434"
-    assert c.db_path == Path.home() / ".ainet" / "library.db"
-    assert c.asks_log == Path.home() / ".ainet" / "asks.jsonl"
+    assert c.db_path == Path.home() / ".ainet" / "o__r" / "library.db"
+    assert c.asks_log == Path.home() / ".ainet" / "o__r" / "asks.jsonl"
+    assert (c.vote_wait_hours, c.serve_only) == (6, ())
 
 
 def test_env_overrides_repo(tmp_path, monkeypatch):
@@ -55,3 +56,80 @@ def test_default_path_is_under_home(tmp_path, monkeypatch):
     (tmp_path / ".ainet").mkdir()
     (tmp_path / ".ainet" / "config.toml").write_text(MINIMAL)
     assert load_config().repo == "o/r"
+
+
+def test_dataclass_paths_default_to_none():
+    c = Config(repo="o/r", answer_model="m", embed_model="e")
+    assert (c.db_path, c.asks_log) == (None, None)
+
+
+def test_default_paths_follow_the_final_repo(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("AINET_REPO", "Other-Owner/my.board")
+    (tmp_path / "config.toml").write_text(MINIMAL)
+    c = load_config(tmp_path / "config.toml")
+    assert c.db_path == tmp_path / ".ainet" / "Other-Owner__my.board" / "library.db"
+    assert c.asks_log == tmp_path / ".ainet" / "Other-Owner__my.board" / "asks.jsonl"
+
+
+def test_paths_from_the_file_win(tmp_path):
+    (tmp_path / "config.toml").write_text(MINIMAL + 'db_path = "~/x.db"\nasks_log = "~/y.jsonl"\n')
+    c = load_config(tmp_path / "config.toml")
+    assert (c.db_path, c.asks_log) == (Path.home() / "x.db", Path.home() / "y.jsonl")
+
+
+def test_vote_wait_hours_and_serve_only_are_read(tmp_path):
+    (tmp_path / "config.toml").write_text(MINIMAL + 'vote_wait_hours = 2\nserve_only = ["Ann", "BOB"]\n')
+    c = load_config(tmp_path / "config.toml")
+    assert (c.vote_wait_hours, c.serve_only) == (2, ("ann", "bob"))
+
+
+@pytest.mark.parametrize("value", ['"ann"', '""', "[1]"])
+def test_serve_only_must_be_a_list_of_names(tmp_path, value):
+    (tmp_path / "config.toml").write_text(MINIMAL + f"serve_only = {value}\n")
+    with pytest.raises(ConfigError, match="serve_only"):
+        load_config(tmp_path / "config.toml")
+
+
+def test_a_file_that_is_not_utf8_is_a_config_error(tmp_path):
+    (tmp_path / "config.toml").write_bytes(MINIMAL.encode() + b"# caf\xe9\n")
+    with pytest.raises(ConfigError, match="config.toml"):
+        load_config(tmp_path / "config.toml")
+
+
+@pytest.mark.parametrize("key,value,ok", [
+    ("ollama_url", "http://127.0.0.1:11434", True), ("ollama_url", "http://localhost:11434", True),
+    ("ollama_url", "http://[::1]:11434", True), ("ollama_url", "http://localhost", True),
+    ("ollama_url", "https://127.0.0.1:11434", False), ("ollama_url", "http://127.0.0.1.evil.com:11434", False),
+    ("ollama_url", "http://localhost@evil.com:11434", False), ("ollama_url", "http://api.example.com", False),
+    ("ollama_url", "http://user:pw@127.0.0.1:11434", False), ("ollama_url", "http://@127.0.0.1:11434", False),
+    ("ollama_url", "http://:pw@localhost:11434", False), ("ollama_url", "http://[::1].evil.com", False),
+    ("ollama_url", "http://[::1", False), ("ollama_url", "127.0.0.1:11434", False),
+    ("ollama_url", "http://0.0.0.0:11434", False),
+    ("answer_model", "big:cloud", False), ("answer_model", "CLOUD-model", False), ("embed_model", "x-Cloud", False),
+    ("repo", "just-a-name", False), ("repo", "o/r/x", False), ("repo", "/r", False), ("repo", "o/", False),
+    ("repo", "o/r?x=1", False),
+])
+def test_only_local_configs_load(tmp_path, key, value, ok):
+    base = {"repo": "o/r", "answer_model": "m", "embed_model": "e"}
+    base[key] = value
+    p = tmp_path / "config.toml"
+    p.write_text("".join(f'{k} = "{v}"\n' for k, v in base.items()))
+    if ok:
+        assert load_config(p).repo == "o/r"
+    else:
+        with pytest.raises(ConfigError, match=key):
+            load_config(p)
+
+
+def test_a_trailing_slash_is_dropped_from_ollama_url(tmp_path):
+    # Ollama redirects `//api/...`, and redirects are refused.
+    (tmp_path / "config.toml").write_text(MINIMAL + 'ollama_url = "http://localhost:11434/"\n')
+    assert load_config(tmp_path / "config.toml").ollama_url == "http://localhost:11434"
+
+
+def test_the_refused_url_is_not_echoed(tmp_path):
+    (tmp_path / "config.toml").write_text(MINIMAL + 'ollama_url = "http://ann:hunter2@localhost"\n')
+    with pytest.raises(ConfigError) as caught:
+        load_config(tmp_path / "config.toml")
+    assert "hunter2" not in str(caught.value)
