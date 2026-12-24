@@ -99,7 +99,17 @@ def _verdict(ctx: Context, args: argparse.Namespace) -> int:
     if viewer not in ctx.store.members():
         return _refuse(ctx, "Your verdict would not count: you are not on the members list.")
     content = {"worked": "+1", "didnt": "-1"}[args.verdict]
-    for reaction in ctx.store.reactions(answer.comment_id):
+    reactions = ctx.store.reactions(answer.comment_id)
+    standing = [
+        r.content
+        for r in counted([answer], reactions, ctx.store.members())
+        if r.user == viewer and r.content != "rocket"
+    ]
+    if standing == [content]:
+        print("Already recorded.", file=ctx.stdout)
+        return 0
+    # GitHub keeps one reaction of each kind per user, so reacting again would return the old one unchanged.
+    for reaction in reactions:
         if (reaction.user, reaction.content) != (viewer, content):
             continue
         if reaction.created_at < answer.updated_at:
@@ -108,8 +118,11 @@ def _verdict(ctx: Context, args: argparse.Namespace) -> int:
                 "Your earlier verdict was given before this answer was edited and no longer counts."
                 " Remove your reaction on GitHub, then run this again.",
             )
-        print("Already recorded.", file=ctx.stdout)
-        return 0
+        return _refuse(
+            ctx,
+            "You have given both verdicts on this answer and the later one counts."
+            " Remove your reactions on GitHub, then run this again.",
+        )
     ctx.gh.react(answer.comment_id, content)
     print("Recorded.", file=ctx.stdout)
     return 0

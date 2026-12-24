@@ -78,6 +78,31 @@ def test_verdict(env):
     assert len(env.gh.reactions_made) == 1
 
 
+BOTH = (
+    "You have given both verdicts on this answer and the later one counts."
+    " Remove your reactions on GitHub, then run this again.\n"
+)
+
+
+def test_worked_then_didnt_then_worked_is_explained(env):
+    env.question(1, answer_authors=["bob"])
+    assert env.run("verdict", "101", "worked") == 0
+    assert env.run("verdict", "101", "didnt") == 0
+    env.gh.calls.clear()
+    assert env.run("verdict", "101", "worked") == 1
+    assert env.out() == "" and env.err() == BOTH
+    assert "react" not in [call[0] for call in env.gh.calls]
+
+
+def test_the_later_of_two_verdicts_is_the_recorded_one(env):
+    env.question(1, answer_authors=["bob"])
+    env.gh.add_reaction(101, "me", "-1", created_at="2026-12-23T23:30:00Z")
+    env.gh.add_reaction(101, "me", "+1", created_at="2026-12-23T23:45:00Z")
+    assert env.run("verdict", "101", "worked") == 0 and "Already recorded." in env.out()
+    assert env.run("verdict", "101", "didnt") == 1 and env.err() == BOTH
+    assert env.gh.reactions_made == []
+
+
 def test_worked_is_a_thumbs_up_even_after_didnt(env):
     env.question(1, answer_authors=["bob"])
     env.gh.add_reaction(101, "me", "-1")
