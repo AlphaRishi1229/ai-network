@@ -113,14 +113,17 @@ def test_donated_answers_are_judged_by_any_verdict_and_credit_by_a_score_above_z
     donation(4, "bob", ("ann", "+1"))
     donation(5, "eve", ("ann", "+1"), ("bob", "-1"))  # judged, but the score is zero
     donation(6, "ann", ("bob", "rocket"))  # a model's vote is not a verdict
-    # A donated answer to a pool question is a donation, but earns no credit.
-    add_q(store, 7)
-    add_a(store, 700, 7, author="eve", donated=True, reactions=[("ann", "+1")])
     s = stats(store, tmp_path)
-    assert (s.donated_answers_worked, s.donors) == ((5, 6), 5)
+    assert (s.donated_answers_worked, s.donors) == ((4, 5), 5)
     assert list(s.credit.items()) == [("cat", 2), ("bob", 1), ("dan", 1)]
-    # It is not a pool answer either.
-    assert (s.judged_of_answered, s.unanswered_pool, s.volunteers_7d) == ((0, 0), 1, 0)
+
+
+@pytest.mark.parametrize("question", [{}, {"donated": True, "author": "dan"}])
+def test_an_answer_marked_donated_on_anything_but_its_authors_donation_changes_no_figure(store, tmp_path, question):
+    add_q(store, 1, **question)
+    before = stats(store, tmp_path)
+    add_a(store, 101, 1, author="eve", donated=True, reactions=[("ann", "+1"), ("cat", "rocket")])
+    assert stats(store, tmp_path) == before
 
 
 def test_median_uses_the_first_pool_answer_to_each_question(store, tmp_path):

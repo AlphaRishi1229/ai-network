@@ -77,19 +77,18 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
     for q in store.questions():
         here, got = answers[q.number], reactions[q.number]
 
-        kept = counted(here, got, members)
-        for a in here:
-            if not a.donated:
-                continue
-            donors.add(a.author)
-            useful = scores(a, kept)[0] > 0
-            donated_worked += useful
-            donated_judged += any(r.comment_id == a.comment_id and r.content != "rocket" for r in kept)
-            if useful and q.donated and a.author == q.author:
-                credit[a.author] += 1
-
         if q.donated:
+            # A donated answer is one on its author's own donated question; any other marked donated counts nowhere.
+            own = [a for a in here if a.donated and a.author == q.author]
+            kept = counted(own, got, members)
+            for a in own:
+                donors.add(a.author)
+                donated_judged += any(r.comment_id == a.comment_id and r.content != "rocket" for r in kept)
+                if scores(a, kept)[0] > 0:
+                    donated_worked += 1
+                    credit[a.author] += 1
             continue
+
         week = age(q.created_at) // _WEEK
         if week < len(weeks):
             weeks[week].append(q.author)
