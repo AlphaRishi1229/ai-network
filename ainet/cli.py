@@ -196,6 +196,14 @@ def _ask_to_post(
     return _refuse(ctx, "Refusing to post: confirmation needs a terminal.")
 
 
+def _missing_models(ctx: Context, command: str, *keys: str) -> int | None:
+    """None if every model the command needs is set; otherwise say which is not, and the exit code."""
+    missing = [key for key in keys if not getattr(ctx.cfg, key)]
+    if not missing:
+        return None
+    return _refuse(ctx, f"`ainet {command}` needs {' and '.join(missing)} in your settings file. Run ainet setup.")
+
+
 def _sync(ctx: Context, args: argparse.Namespace) -> int:
     done = sync(ctx.gh, ctx.store)
     questions, answers = done.removed
@@ -335,6 +343,8 @@ def _index_what_can_be(ctx: Context) -> tuple[int, bool]:
 
 
 def _ask(ctx: Context, args: argparse.Namespace) -> int:
+    if (status := _missing_models(ctx, "ask", "embed_model")) is not None:
+        return status
     text = outgoing(args.text.strip())
     if not text.strip():
         return _refuse(ctx, "The question is blank.")
@@ -492,6 +502,8 @@ def _stats(ctx: Context, args: argparse.Namespace) -> int:
 
 
 def _serve(ctx: Context, args: argparse.Namespace) -> int:
+    if (status := _missing_models(ctx, "serve", "answer_model", "embed_model")) is not None:
+        return status
     viewer = ctx.gh.viewer()
     if viewer not in read_members(ctx.gh):
         return _refuse(ctx, "You are not on the members list, so your answers would not count.")
@@ -588,8 +600,7 @@ def main(
     stderr = sys.stderr if stderr is None else stderr
     try:
         if cfg is None:
-            path = os.environ.get("AINET_CONFIG")
-            cfg = load_config(Path(path) if path else None)
+            cfg = load_config()
         ctx = Context(
             gh=GitHub(cfg.repo) if gh is None else gh,
             store=Store(cfg.db_path) if store is None else store,

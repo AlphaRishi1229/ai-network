@@ -7,6 +7,7 @@ import urllib.request
 import pytest
 
 import ainet.llm
+from ainet.config import Config
 from ainet.llm import (
     CONTEXT_TOKENS, MAX_QUESTION_CHARS, MAX_REFERENCE_CHARS, MAX_REFERENCES,
     ModelUnavailable, build_opener, default_post, embed, generate, generate_reply,
@@ -133,3 +134,10 @@ def test_fake_post(cfg, fake_post):
 def test_generate_reply_says_whether_the_text_was_cut_off(fake_post, cfg, reply, truncated):
     fake_post.reply(reply)
     assert generate_reply("p", cfg, post=fake_post) == ("hi", truncated)
+
+
+@pytest.mark.parametrize("call", [generate, embed])
+def test_an_empty_model_name_is_never_sent(fake_post, call):
+    with pytest.raises(ModelUnavailable, match="Run ainet setup") as caught:
+        call("p", Config(repo="o/r"), post=fake_post)
+    assert caught.value.server_level and not fake_post.calls

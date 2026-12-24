@@ -57,6 +57,8 @@ def _unexpected(url: str) -> ModelUnavailable:
 
 
 def _call(url: str, payload: dict, timeout: float, post) -> dict:
+    if not payload["model"]:  # commands refuse first; this keeps an empty name from Ollama and from the store
+        raise ModelUnavailable("no model is set for this. Run ainet setup.", "missing-model")
     try:
         reply = post(url, payload, timeout)
     except urllib.error.HTTPError as e:
