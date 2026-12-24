@@ -1,9 +1,11 @@
 import dataclasses
+import json
 import urllib.error
 
 import pytest
 from conftest import NOW, FakePost, Stdin
 
+from ainet import cli
 from ainet.cli import confirm
 from ainet.format import parse_post
 from ainet.gh import GitHubError
@@ -394,3 +396,71 @@ def test_ctrl_c_is_a_clean_stop(env, call):
 def test_ctrl_c_during_the_membership_check_or_a_command_is_a_clean_stop(env, argv):
     env.gh.fail_on("get_members", KeyboardInterrupt())
     assert env.run(*argv) == 130 and env.err() == "\nStopped.\n"
+
+
+def test_after_posting_ask_says_how_to_read_the_answers(env):
+    env.stdin("y")
+    assert env.run("ask", "new question") == 0
+    number = max(env.gh.issues)
+    assert env.out().endswith(f"Posted question {number}. Read answers with: ainet check {number}\n")
+
+
+def removing_before_the_display(env, monkeypatch):
+    """A match that another process's sync removes after `ask` has decided to show it."""
+    real = cli.show_question
+
+    def vanishing(store, *args):
+        store.delete_missing({7}, set())
+        return real(store, *args)
+
+    monkeypatch.setattr(cli, "show_question", vanishing)
+
+
+def test_a_match_that_was_not_shown_is_not_logged_as_matched(env, monkeypatch):
+    env.question(7, text="same", answers=1)
+    removing_before_the_display(env, monkeypatch)
+    env.stdin("7", "y")
+    assert env.run("ask", "same") == 0
+    assert "Question 7 is no longer on the board.\n" in env.out() and len(env.gh.created) == 1
+    assert [(a["outcome"], a["answered"], a["own"]) for a in env.asks()] == [("posted", None, None)]
+
+
+def test_a_match_removed_before_the_listing_is_left_out_of_it(env):
+    env.question(7, text="same")
+    env.question(8, text="same")
+    real = env.gh.viewer
+
+    def viewer():  # the network call between the search and the listing
+        env.store.delete_missing({7}, set())
+        return real()
+
+    env.gh.viewer = viewer
+    env.stdin("n")
+    assert env.run("ask", "same") == 0
+    assert "7: similarity" not in env.out() and "8: similarity" in env.out()
+
+
+@pytest.mark.parametrize("state, donated", [("closed", False), ("open", True), ("closed", True)])
+def test_a_question_that_can_get_no_answer_is_not_offered(env, state, donated):
+    env.question(1, text="same", state=state, donated=donated)
+    env.stdin("n")
+    env.run("ask", "same")
+    assert "Use one of these" not in env.out() and env.asks()[-1]["top_similarity"] is None
+
+
+def test_a_closed_question_with_an_answer_is_offered(env):
+    env.question(1, text="same", state="closed", answers=1)
+    env.stdin("1")
+    env.run("ask", "same")
+    assert env.asks()[-1]["question"] == 1
+
+
+@pytest.mark.parametrize("torn", ['{"ts": "2026-12-23T00:00:00Z", "outco', '{"outcome": "declined"}'])
+def test_a_torn_last_line_does_not_hide_the_next_one(env, torn):
+    env.cfg.asks_log.write_text(torn)
+    env.stdin("y")
+    env.run("ask", "new question")
+    lines = env.cfg.asks_log.read_text().split("\n")
+    assert lines[0] == torn and json.loads(lines[1])["outcome"] == "posted" and lines[2:] == [""]
+    env.run("stats")
+    assert "posted 1, " in env.out()

@@ -130,6 +130,13 @@ class Store:
     def all_answers(self) -> list[Answer]:
         return [_answer(r) for r in self.db.execute("SELECT * FROM answers ORDER BY comment_id")]
 
+    def thread(self, number: int) -> tuple[Question | None, list[Answer], list[Reaction]]:
+        """A question, its answers and their reactions, all as of one moment whatever another process writes."""
+        with self.db:
+            self.db.execute("BEGIN")
+            question, answers = self.question(number), self.answers(number)
+            return question, answers, [r for a in answers for r in self.reactions(a.comment_id)]
+
     def reactions(self, comment_id: int) -> list[Reaction]:
         sql = "SELECT * FROM reactions WHERE comment_id = ? ORDER BY created_at, user, content"
         return [Reaction(*r) for r in self.db.execute(sql, (comment_id,))]

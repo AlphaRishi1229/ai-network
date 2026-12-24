@@ -1,3 +1,4 @@
+import sqlite3
 from dataclasses import replace
 
 import pytest
@@ -155,3 +156,24 @@ def test_no_foreign_key_constraints(store):
     tables = [name for (name,) in store.db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
     assert tables
     assert all(store.db.execute(f"PRAGMA foreign_key_list({t})").fetchall() == [] for t in tables)
+
+
+def test_a_thread_is_read_as_of_one_moment(tmp_path):
+    store = Store(tmp_path / "library.db")
+    q = add_q(store, 1)
+    a = add_a(store, 10, 1, reactions=[("ann", "+1")])
+    other = sqlite3.connect(tmp_path / "library.db", timeout=0)
+    refused = []
+
+    def remove_it_meanwhile(sql):  # runs before each statement of the read
+        try:
+            with other:
+                other.execute("DELETE FROM answers")
+                other.execute("DELETE FROM reactions")
+        except sqlite3.OperationalError:
+            refused.append(sql)
+
+    store.db.set_trace_callback(lambda sql: sql.startswith("SELECT * FROM a") and remove_it_meanwhile(sql))
+    assert store.thread(1) == (q, [a], store.reactions(10)) and refused
+    store.db.set_trace_callback(None)
+    assert store.thread(2) == (None, [], [])

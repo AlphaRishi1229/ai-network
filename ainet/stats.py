@@ -111,13 +111,12 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
 
     log = _log_entries(asks_log)
     outcomes = Counter(entry["outcome"] for entry in log)
+    # Choosing your own question says nothing about repeats; a search given up on or failed did not end.
+    searches = [e for e in log if e["outcome"] in ("matched", "posted") and e.get("own") is not True]
     judged = [w for w in worked if w is not None]
     told = [x for x in agreed if x is not None]
     return Stats(
-        your_hits=(  # choosing your own question is no repeat, and a search given up on or failed did not end
-            sum(e["outcome"] == "matched" and e["answered"] and e.get("own") is not True for e in log),
-            outcomes["matched"] + outcomes["posted"],
-        ),
+        your_hits=(sum(e["outcome"] == "matched" and e["answered"] for e in searches), len(searches)),
         posted=outcomes["posted"],
         declined=outcomes["declined"],
         failed=outcomes["failed"],

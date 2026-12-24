@@ -1,3 +1,4 @@
+import re
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -11,6 +12,8 @@ from ainet.format import MARKER_A, render_answer
 from ainet.gh import GitHubError
 from ainet.llm import ModelUnavailable
 from conftest import NOW
+
+HINT = "Say whether an answer worked: ainet verdict ID worked   or   ainet verdict ID didnt"
 
 
 def test_check_orders_by_rank_and_shows_ids(env):
@@ -38,6 +41,7 @@ def test_check_shows_everything_about_the_question_and_its_answers(env):
         "id 701 by bob, 2026-12-23\n"
         "human score 2, votes 1, stated model: m\n"
         "  answer by bob\n"
+        f"{HINT}\n"
     )
 
 
@@ -67,7 +71,7 @@ def _columns(line):
 
 def _answer_text_lines(env):
     lines = env.out().removesuffix("\n").split("\n")
-    return lines[next(i for i, line in enumerate(lines) if line.startswith("human score")) + 1 :]
+    return lines[next(i for i, line in enumerate(lines) if line.startswith("human score")) + 1 : -1]  # not the hint
 
 
 def test_check_wraps_long_lines_so_no_text_reaches_column_0(env):
@@ -90,12 +94,20 @@ def test_check_wraps_by_screen_columns_not_characters(env, padding):
     assert "\t" not in env.out() and all(p.startswith("  ") and _columns(p) <= 80 for p in printed)
 
 
-@pytest.mark.parametrize("columns, widest", [("40", 40), ("5", 20)])
-def test_check_wraps_to_the_terminal_width_but_not_below_20(env, monkeypatch, columns, widest):
+@pytest.mark.parametrize("columns, widest", [("40", 40), ("5", 5), ("3", 3), ("2", 3), ("1", 3)])
+def test_check_wraps_to_the_terminal_width_down_to_one_character(env, monkeypatch, columns, widest):
     monkeypatch.setenv("COLUMNS", columns)
     env.question(1, answer_authors=["bob"], answer_texts={"bob": "a" * 100})
     env.run("check", "1")
-    assert max(map(len, _answer_text_lines(env))) == widest
+    printed = [line for line in env.out().split("\n") if re.fullmatch("  a+", line)]
+    assert max(map(len, printed)) == widest and sum(len(line) - 2 for line in printed) >= 100
+
+
+def test_a_width_with_no_room_for_a_wide_character_prints_one_to_a_line(env, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "1")
+    env.question(1, text="\u3000ab c\u3000", answer_authors=[])
+    env.run("check", "1")
+    assert "\n  \u3000\n  a\n  b\n   \n  c\n  \u3000\n" in env.out()
 
 
 def test_check_indents_the_rest_of_a_long_model_value(env):
@@ -351,3 +363,52 @@ def test_wrapping_loses_and_repeats_nothing(width):
     line = "a bb  ccc \u3000\u3000 dddddddddddddd e " * 3 + " " * 30 + "\U0001f600 f"
     pieces = cli._pieces(line, width)
     assert "".join(pieces) == line and all(0 < _columns(p) <= width for p in pieces)
+
+
+def test_check_tells_you_how_to_give_a_verdict_once_there_are_answers(env):
+    env.question(1, answers=2)
+    env.question(2)
+    env.run("check", "1")
+    assert env.out().endswith(f"  answer by cat\n{HINT}\n") and env.out().count(HINT) == 1
+    env.run("check", "2")
+    assert HINT not in env.out()
+
+
+def test_check_of_a_question_removed_after_its_sync_says_so(env, monkeypatch):
+    env.question(1, answers=1)
+    real = cli.show_question
+
+    def vanishing(store, *args):
+        store.delete_missing({1}, set())  # as another process's sync may
+        return real(store, *args)
+
+    monkeypatch.setattr(cli, "show_question", vanishing)
+    assert env.run("check", "1") == 1
+    assert env.out() == "Question 1 is no longer on the board.\n" and env.err() == ""
+
+
+def commented_during_the_live_read(env, change):
+    env.question(1, answer_authors=["bob"])
+    env.run("check", "1")
+    env.gh.on_list_comments(1, change)  # `verdict` syncs from the whole-board list, so this is its last look
+
+
+@pytest.mark.parametrize("change", ["edited", "deleted"])
+def test_a_verdict_is_for_the_text_on_github_now(env, change):
+    def later():
+        if change == "edited":
+            env.gh.edit_comment(101, render_answer("changed", "m", [], False), updated_at=NOW)
+        else:
+            del env.gh.comments[101]
+
+    commented_during_the_live_read(env, later)
+    assert env.run("verdict", "101", "worked") == 1
+    assert env.err() == UNREAD and env.out() == "" and env.gh.reactions_made == []
+
+
+def test_the_live_read_is_the_last_call_before_the_reaction(env):
+    env.question(1, answer_authors=["bob"])
+    env.run("check", "1")
+    env.gh.calls.clear()
+    assert env.run("verdict", "101", "worked") == 0
+    assert env.gh.calls[-2:] == [("list_comments", 1), ("react", 101, "+1")]

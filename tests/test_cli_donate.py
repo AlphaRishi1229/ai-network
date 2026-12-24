@@ -1,9 +1,10 @@
 import dataclasses
+import json
 
 import pytest
 
 from ainet.format import parse_post, render_answer, title_for
-from ainet.gh import GitHubError
+from ainet.gh import GitHub, GitHubError
 from ainet.textsafe import safe_title
 
 
@@ -131,7 +132,7 @@ def test_donate_reports_an_orphan_question(env, tmp_path):
     number = max(env.gh.issues)
     assert env.err() == (
         f"The question was posted as #{number} but the answer was not: boom."
-        " Add the answer as a comment on that issue, or delete the issue.\n"
+        " Close that issue on GitHub and run donate again.\n"
     )
     assert "Posted question" not in env.out()
 
@@ -179,3 +180,57 @@ def test_a_failed_reread_after_a_failed_comment_is_explained(env, tmp_path):
     env.gh.fail_on("create_comment"); env.gh.fail_on("list_comments", GitHubError("down")); env.stdin("y\n")
     assert env.run("donate", *files(tmp_path), "--model", "x") == 1
     assert "the answer was not: down." in env.err() and env.gh.posted_comments == []
+
+
+def test_the_question_number_is_printed_as_soon_as_it_exists(env, tmp_path):
+    env.gh.fail_on("create_comment", KeyboardInterrupt())
+    env.stdin("y")
+    assert env.run("donate", *files(tmp_path), "--model", "x") == 130
+    assert env.out().endswith(f"Question posted as #{max(env.gh.issues)}. Posting the answer...\n")
+
+
+def test_only_the_previewed_answer_counts_as_the_donation(env, tmp_path):
+    env.gh.fail_on("create_comment")
+    env.gh.on_list_comments(1, lambda: env.gh.add_comment(1, 50, "me", render_answer("older", "x", [], True)))
+    env.stdin("y")
+    assert env.run("donate", *files(tmp_path), "--model", "x") == 0 and len(env.gh.posted_comments) == 1
+
+
+@pytest.mark.parametrize("login", ["me", "Ann"])
+def test_an_answer_that_arrived_is_known_whatever_the_case_or_line_ends(env, tmp_path, login):
+    env.gh.login = login
+    real = env.gh.create_comment
+
+    def arrives_then_fails(number, body):
+        env.gh.comments[real(number, body)]["body"] = body.replace("\n", "\r\n")  # as GitHub may give it back
+        raise GitHubError("timed out")
+
+    env.gh.create_comment = arrives_then_fails
+    env.stdin("y")
+    assert env.run("donate", *files(tmp_path), "--model", "x") == 0
+    assert len(env.gh.posted_comments) == 1 and env.err() == ""
+
+
+@pytest.mark.parametrize("arrived", [True, False])
+def test_an_unreadable_reply_to_the_answer_is_recovered_from(env, tmp_path, arrived):
+    comments, posts = [], []
+
+    def run(argv):
+        method, path = argv[3], argv[4]
+        if path == "user":
+            return 0, '{"login": "Me"}', ""
+        if path.endswith("members.txt"):
+            return 0, "me\n", ""
+        if method == "GET":
+            return 0, json.dumps(comments), ""
+        if path.endswith("/issues"):
+            return 0, '{"number": 5}', ""
+        posts.append(argv[-1].removeprefix("body="))
+        if arrived or len(posts) > 1:
+            comments.append({"id": len(posts), "user": {"login": "Me"}, "body": posts[-1]})
+        return 0, "" if len(posts) == 1 else '{"id": 2}', ""  # the first reply is empty
+
+    env.gh = GitHub("o/r", run=run)
+    env.stdin("y")
+    assert env.run("donate", *files(tmp_path), "--model", "x") == 0 and env.err() == ""
+    assert len(comments) == 1 and len(posts) == (1 if arrived else 2)

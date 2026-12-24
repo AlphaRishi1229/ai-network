@@ -237,4 +237,4 @@ def test_the_repeat_rate_leaves_out_own_questions_and_searches_that_did_not_end(
         entry("posted"), entry("declined"), entry("failed"),
     )
     s = compute_stats(store, log, MEMBERS, now=NOW)
-    assert (s.your_hits, s.posted, s.declined, s.failed) == ((2, 4), 1, 1, 1)
+    assert (s.your_hits, s.posted, s.declined, s.failed) == ((2, 3), 1, 1, 1)
