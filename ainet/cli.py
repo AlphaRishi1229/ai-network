@@ -19,6 +19,7 @@ from ainet.llm import MAX_QUESTION_CHARS, ModelUnavailable, default_post, embed
 from ainet.rank import counted, rank, scores
 from ainet.search import index_missing, nearest
 from ainet.secrets import find_secrets
+from ainet.stats import compute_stats
 from ainet.store import Store
 from ainet.sync import sync
 from ainet.textsafe import clean_for_terminal, outgoing, safe_title
@@ -358,6 +359,37 @@ def _donate(ctx: Context, args: argparse.Namespace) -> int:
     return 0
 
 
+def _rate(pair: tuple[int, int]) -> str:
+    n, d = pair
+    return f"{n}/{d}" if d else "n/a"
+
+
+def _stats(ctx: Context, args: argparse.Namespace) -> int:
+    sync(ctx.gh, ctx.store, ctx.now)
+    s = compute_stats(ctx.store, ctx.cfg.asks_log, ctx.store.members(), ctx.now)
+    judged, answered = s.judged_of_answered
+    median = "n/a" if s.median_minutes is None else f"{s.median_minutes:.0f}"
+    lines = [
+        f"Your searches that ended on an existing answer: {_rate(s.your_hits)} (this machine only)",
+        f"posted {s.posted}, declined {s.declined}, failed {s.failed}",
+        "Board figures are a snapshot of the posts that exist now.",
+        f"Pool questions with a working answer: {_rate(s.questions_worked)}",
+        f"judged {judged} of {answered} answered pool questions",
+        f"Pool answers marked worked: {_rate(s.pool_answers_worked)}",
+        f"Donated answers marked worked: {_rate(s.donated_answers_worked)}",
+        f"Votes agreeing with people: {_rate(s.agreement)}",
+        f"Median minutes to first answer: {median}",
+        f"unanswered pool questions: {s.unanswered_pool}",
+        f"Volunteers in the last 7 days: {s.volunteers_7d}",
+        f"Donors: {s.donors}",
+        *(f"Week starting {day}: pool questions posted {q}, distinct askers {a}" for day, q, a in s.weekly),
+        "Credit:" if s.credit else "Credit: none",
+        *(f"  {login}: {count}" for login, count in s.credit.items()),
+    ]
+    print(clean_for_terminal("\n".join(lines)), file=ctx.stdout)
+    return 0
+
+
 _ALLOW_FLAGGED = ("--allow-flagged", {"action": "store_true", "help": "continue although it looks like a secret"})
 
 # name: (function, help, [(argument, add_argument keywords)])
@@ -379,6 +411,7 @@ COMMANDS = {
         ],
     ),
     "sync": (_sync, "refresh your copy of the board", []),
+    "stats": (_stats, "show the trial's counters", []),
     "check": (_check, "show a question and its answers", [("number", {"type": int})]),
     "verdict": (
         _verdict,
