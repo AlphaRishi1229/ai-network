@@ -1,6 +1,10 @@
 import pytest
 
-from ainet.format import MARKER_A, MARKER_Q, parse_post, render_answer, render_question, title_for
+from ainet.format import MARKER_A, MARKER_Q, fence_for, parse_post, render_answer, render_question, title_for
+
+
+def fenced(content, marker=MARKER_Q, fence="```"):
+    return f"{marker}\n{fence}text\n{content}\n{fence}"
 
 
 def test_question_round_trip():
@@ -38,7 +42,7 @@ def test_blank_line_before_separator_so_github_shows_no_heading():
 
 
 def test_body_without_the_blank_line_still_parses():
-    p = parse_post(f"{MARKER_Q}\nexpires-days: 30\n---\nq")
+    p = parse_post(fenced("expires-days: 30\n---\nq"))
     assert (p.fields, p.text) == ({"expires-days": "30"}, "q")
 
 
@@ -47,18 +51,18 @@ def test_plain_chat_is_ignored():
 
 
 def test_marker_without_separator_is_ignored():
-    assert parse_post("<!-- ainet:answer v1 -->\nmodel: x") is None
+    assert parse_post(fenced("model: x", MARKER_A)) is None
 
 
 @pytest.mark.parametrize(
-    "body", [None, "", "---", "\n" + MARKER_Q + "\n---\nx", "quoted " + MARKER_Q + "\n---\nx", "\x00\udcff"]
+    "body", [None, "", "---", "\n" + fenced("---\nx"), "quoted " + fenced("---\nx"), "\x00\udcff"]
 )
 def test_invalid_input_returns_none(body):
     assert parse_post(body) is None
 
 
 def test_broken_header_lines_are_skipped():
-    p = parse_post(f"{MARKER_Q}\nno colon here\n\n---\nq")
+    p = parse_post(fenced("no colon here\n\n---\nq"))
     assert (p.fields, p.text) == ({}, "q")
 
 
@@ -75,3 +79,86 @@ def test_title_is_first_80_characters_of_first_line():
 def test_donated_header_only_when_donated():
     assert parse_post(render_question("q", donated=True)).fields["donated"] == "true"
     assert "donated" not in parse_post(render_question("q")).fields
+
+
+@pytest.mark.parametrize("content,n", [("plain", 3), ("a `b` c", 3), ("```py\nx\n```", 4), ("x ````` y", 6), ("", 3)])
+def test_fence_is_longer_than_any_backtick_run(content, n):
+    assert fence_for(content) == "`" * n
+
+
+TRICKY = ["plain", "ping @octocat, see #5 and https://github.com/o/r/issues/3", "```python\nprint(1)\n```", "````\n```\n````",
+          "line\n---\nline", "<!-- ainet:answer v1 -->", "\n\nleading and trailing\n\n", "a\r\nb", "`", "``````````", "ends with fence\n```"]
+CARRIAGE_RETURNS = ["a\r", "a\r\r", "a\r\n", "\r\n\r\n", "a\r\r\nb", "a\rb", "a\r\n\r"]
+
+
+@pytest.mark.parametrize("text", TRICKY + CARRIAGE_RETURNS)
+def test_any_text_round_trips_inside_one_fence(text):
+    for body in (render_answer(text, "m", ["https://github.com/o/r"], False), render_question(text)):
+        lines = body.split("\n")
+        fence = lines[1].removesuffix("text")
+        assert set(fence) == {"`"} and len(fence) >= 3 and body.rstrip("\n").split("\n")[-1] == fence
+        assert not any(set(l) == {"`"} and len(l) >= len(fence) for l in lines[2:-1] if l)  # nothing inside can close it
+        assert parse_post(body).text == text.replace("\r\n", "\n")
+
+
+def test_exact_layout():
+    assert render_question("q") == "<!-- ainet:question v1 -->\n```text\nexpires-days: 90\n\n---\nq\n```"
+    assert render_answer("a\r\nb\n", "m", [], False) == (
+        "<!-- ainet:answer v1 -->\n```text\nmodel: m\nsources: none\ndonated: false\n\n---\na\nb\n\n```"
+    )
+
+
+def test_fence_counts_backticks_in_the_header_lines():
+    body = render_answer("```", model="````` m", sources=[], donated=False)
+    assert body.split("\n")[1] == "``````text" and body.endswith("\n``````")
+
+
+def test_header_values_are_inside_the_fence_and_round_trip():
+    body = render_answer("a", model="big @model `x`", sources=["https://github.com/o/r/issues/3"], donated=True)
+    p = parse_post(body)
+    assert p.fields == {"model": "big @model `x`", "sources": "https://github.com/o/r/issues/3", "donated": "true"}
+    assert body.split("\n")[1].startswith("```") and body.index("model:") > body.index("```")
+
+
+@pytest.mark.parametrize("body", [
+    "<!-- ainet:answer v1 -->\nmodel: m\n\n---\nold unfenced layout",
+    "<!-- ainet:answer v1 -->\n```text\nmodel: m\n\n---\ntext\n````",          # closing fence longer
+    "<!-- ainet:answer v1 -->\n````text\nmodel: m\n\n---\ntext\n```",          # closing fence shorter
+    "<!-- ainet:answer v1 -->\n```text\nmodel: m\n\n---\ntext\n```\n@octocat trailing text",
+    "<!-- ainet:answer v1 -->\n```text\nmodel: m\ntext with no separator\n```",
+    fenced("---\ntext\n```\n@octocat"),  # the block ends early
+    fenced("---\ntext\n`````\n@octocat"),
+    fenced("```\n---\ntext"),  # ends early in the header
+    fenced("---\nq", fence="``"),
+    MARKER_Q + "\n``` text\n---\nq\n```",
+    MARKER_Q + "\n```python\n---\nq\n```",
+    MARKER_Q + "\n\n```text\n---\nq\n```",
+    MARKER_Q + "\n```text\n---\nq",  # never closed
+    MARKER_Q + "\n```text\n---\nq\n``` ",
+])
+def test_anything_else_is_not_a_post(body):
+    assert parse_post(body) is None
+
+
+def test_fence_without_text_and_trailing_newlines_are_accepted():
+    assert parse_post(MARKER_Q + "\n```\n---\nq\n```\n\n").text == "q"
+    assert parse_post(render_question("q").replace("\n", "\r\n") + "\r\n").text == "q"
+
+
+HUGE = "`" * 1_000_000
+
+
+@pytest.mark.parametrize(
+    "body",
+    [None, 7, b"bytes", ["a list"], object(), "", MARKER_Q, MARKER_A + "\n", HUGE, MARKER_Q + "\n" + HUGE,
+     MARKER_Q + "\n" + HUGE + "text\n---\nq", fenced("\n" * 1_000_000), MARKER_Q + "\n" * 1_000_000],
+    ids=["none", "int", "bytes", "list", "object", "empty", "marker", "marker-newline", "backticks",
+         "marker-backticks", "unclosed-huge-fence", "no-separator", "only-newlines"],
+)
+def test_never_raises_on_junk(body):
+    assert parse_post(body) is None
+
+
+def test_huge_fenced_body_parses():
+    text = (HUGE + "\n") * 2
+    assert parse_post(render_question(text)).text == text

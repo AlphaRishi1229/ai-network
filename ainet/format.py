@@ -1,5 +1,6 @@
 """Render and parse the text of posts. Bodies read from GitHub are untrusted."""
 
+import re
 from dataclasses import dataclass
 
 MARKER_Q = "<!-- ainet:question v1 -->"
@@ -14,11 +15,22 @@ class Post:
     text: str
 
 
+def fence_for(content: str) -> str:
+    """A backtick fence that nothing in content can close."""
+    return "`" * max(3, 1 + max(map(len, re.findall("`+", content)), default=0))
+
+
 def _render(marker: str, fields: dict[str, str], text: str) -> str:
     # Collapse whitespace so a value cannot add header lines or end the header early.
     header = [f"{key}: {' '.join(value.split())}" for key, value in fields.items()]
-    # The blank line stops GitHub rendering the header as a heading.
-    return "\n".join([marker, *header, "", "---", text])
+    # The body uses "\n" only. A CR before a CRLF stays, so that parsing gives back what replace() would.
+    text = re.sub(r"(?<!\r)\r\n", "\n", text)
+    if text.endswith("\r"):
+        text += "\r"  # else it joins the newline before the closing fence and parsing drops it
+    content = "\n".join([*header, "", "---", text])
+    # Fenced, so GitHub makes no mention, issue reference, link or HTML out of any of it.
+    fence = fence_for(content)
+    return "\n".join([marker, fence + "text", content, fence])
 
 
 def render_question(text: str, expires_days: int = 90, donated: bool = False) -> str:
@@ -40,8 +52,16 @@ def render_answer(text: str, model: str, sources: list[str], donated: bool) -> s
 def parse_post(body: str) -> Post | None:
     if not isinstance(body, str):  # GitHub sends null for an empty issue body
         return None
-    marker, *lines = body.replace("\r\n", "\n").split("\n")  # web edits use CRLF
-    if marker not in _KINDS or "---" not in lines:
+    lines = body.replace("\r\n", "\n").split("\n")  # web edits use CRLF
+    while lines and not lines[-1]:
+        lines.pop()
+    if len(lines) < 3 or lines[0] not in _KINDS:
+        return None
+    marker, opening, *lines, fence = lines
+    if len(fence) < 3 or fence.strip("`") or opening not in (fence, fence + "text"):
+        return None
+    # A line of that many backticks would end the block early, leaving what follows live on GitHub.
+    if "---" not in lines or any(len(line) >= len(fence) and not line.strip("`") for line in lines):
         return None
     end = lines.index("---")
     fields = {}

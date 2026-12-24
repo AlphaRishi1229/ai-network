@@ -55,7 +55,7 @@ def test_check_keeps_a_padded_model_value_short_and_on_one_line(env, monkeypatch
     env.question(1, answer_authors=["bob"])
     padding = " " * 100 + "\r\u2028\x0c\t" + " " * 100
     model = f"big{padding}model{padding}" + "x" * 200
-    env.gh.edit_comment(101, f"{MARKER_A}\nmodel: {model}\n\n---\nhello", updated_at=NOW)
+    env.gh.edit_comment(101, f"{MARKER_A}\n```text\nmodel: {model}\n\n---\nhello\n```", updated_at=NOW)
     env.run("check", "1")
     assert f"stated model: big model {'x' * 70}\n  hello\n" in env.out()
 

@@ -4,7 +4,7 @@ import pytest
 from conftest import NOW
 
 import ainet.sync
-from ainet.format import render_answer, render_question
+from ainet.format import parse_post, render_answer, render_question
 from ainet.gh import GitHubError
 from ainet.store import Reaction
 from ainet.sync import sync
@@ -67,9 +67,13 @@ def test_fields_of_a_kept_question_and_answer(fake_gh, store):
 
 
 def test_body_cannot_set_author(fake_gh, store):
-    forged = "\nauthor: mallory\ncreated_at: 1999-01-01T00:00:00Z\nupdated_at: 1999-01-01T00:00:00Z\n\n---"
-    fake_gh.add_issue(1, "Ann", Q("q").replace("\n\n---", forged, 1))
-    fake_gh.add_comment(1, 10, "Cat", A("a").replace("\n\n---", forged, 1))
+    forged = "author: mallory\ncreated_at: 1999-01-01T00:00:00Z\nupdated_at: 1999-01-01T00:00:00Z"
+    question, answer = (
+        f"<!-- ainet:{kind} v1 -->\n```text\n{forged}\n\n---\nx\n```" for kind in ("question", "answer")
+    )
+    assert parse_post(question).fields["author"] == parse_post(answer).fields["author"] == "mallory"  # read, then ignored
+    fake_gh.add_issue(1, "Ann", question)
+    fake_gh.add_comment(1, 10, "Cat", answer)
     sync(fake_gh, store, T1)
     q, a = store.question(1), store.answer(10)
     assert (q.author, q.created_at) == ("ann", "2026-12-20T00:00:00Z")
@@ -95,7 +99,7 @@ def test_ghost_user_is_skipped(fake_gh, store):
 )
 def test_expires_days_fallback(fake_gh, store, value, days):
     header = "" if value is None else f"expires-days: {value}\n"
-    fake_gh.add_issue(1, "ann", f"<!-- ainet:question v1 -->\n{header}\n---\nq")
+    fake_gh.add_issue(1, "ann", f"<!-- ainet:question v1 -->\n```text\n{header}\n---\nq\n```")
     sync(fake_gh, store, T1)
     assert store.question(1).expires_days == days
 
