@@ -23,6 +23,8 @@ def test_eligibility(env):
     env.question(4, author="ann", state="closed")
     env.question(5, author="ann", age_hours=24 * 91)
     env.question(6, author="ann", answer_authors=["me"])
+    env.question(40, author="eve", text="")
+    env.question(41, author="eve", text=" \n\t ")
     for n in range(10, 21):
         env.question(n, author="spam")  # 11 pool questions in 24h, cap is 10
     for n in range(30, 41):
@@ -58,14 +60,6 @@ def test_the_cycle_syncs_and_indexes(env):
     serve_once(**env.args)
     assert env.store.question(1) and 1 in env.store.embeddings(env.cfg.embed_model)
     assert sum(url.endswith("/api/embed") for url, _, _ in env.post.calls) == 1
-
-
-def test_a_blank_question_has_no_vector_and_no_references(env):
-    env.question(1, author="ann", text="")
-    env.library_entry("s", "known", number=2)
-    args = env.args | {"cfg": replace(env.cfg, serve_only=("ann",)), "skip": {2}}
-    assert answered(serve_once(**args)) == [1]
-    assert NOTE not in env.post.prompts[0]
 
 
 def test_the_reread_happens_after_the_model_and_just_before_posting(env):
@@ -111,10 +105,11 @@ def test_recheck_ignores_strangers_and_comments_that_are_not_answers(env):
     assert len(env.gh.posted_comments) == 1
 
 
-def test_a_viewer_missing_from_the_member_list_does_not_post_twice(env):
-    env.gh.members.remove("me")  # sync then drops the viewer's own answers from the store
-    env.question(1, author="ann", answer_authors=["me"])
-    assert [a.kind for a in serve_once(**env.args)] == ["skipped"] and env.gh.posted_comments == []
+def test_a_viewer_who_is_not_a_member_does_nothing(env):
+    env.gh.members.remove("me")
+    env.question(1, author="ann")
+    assert serve_once(**env.args) == [Action("error", 0, "you are not on the members list")]
+    assert env.post.calls == [] and env.gh.posted_comments == [] and env.args["skip"] == set()
 
 
 def test_prompt_is_the_rules_then_the_question_then_the_references(env):
@@ -122,7 +117,7 @@ def test_prompt_is_the_rules_then_the_question_then_the_references(env):
     assert prompt.startswith(ANSWER_RULES) and prompt.count(NOTE) == 2
     order = [prompt.index(part) for part in ("why?", NOTE, "old question", "old answer", "zzz")]
     assert order == sorted(order)
-    fits = 1200 - len("zzz\n")  # the limit is on the question and answer together
+    fits = 1200 - len("zzz")  # a short question leaves the answer the rest of the budget
     assert "b" * fits in prompt and "b" * (fits + 1) not in prompt
 
 
@@ -173,11 +168,13 @@ def test_references_are_looked_for_among_the_ten_nearest(env):
 
 def test_long_texts_are_cut(env):
     env.question(1, author="ann", text="q" * 5000)
-    env.library_entry("s", "a" * 5000, number=2)
+    env.library_entry("r" * 5000, "a" * 5000, number=2)
     env.post.set_all_vectors_equal()
     serve_once(**env.args)
     p = env.post.prompts[0]
-    assert "q" * 2000 in p and "q" * 2001 not in p and "a" * 1201 not in p
+    assert "q" * 2000 in p and "q" * 2001 not in p
+    assert "r" * 300 in p and "r" * 301 not in p
+    assert "a" * 900 in p and "a" * 901 not in p
 
 
 def test_bad_model_output_is_not_posted_and_not_retried(env):

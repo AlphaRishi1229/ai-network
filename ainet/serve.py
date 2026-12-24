@@ -37,7 +37,7 @@ def _eligible(store: Store, cfg: Config, viewer: str, now: str, skip: set[int]) 
     ]
     eligible = []
     for q in questions:
-        if q.closed or q.donated or q.number in skip or store.is_expired(q, now):
+        if q.closed or q.donated or not q.text.strip() or q.number in skip or store.is_expired(q, now):
             continue
         if q.author == viewer or (cfg.serve_only and q.author not in cfg.serve_only):
             continue
@@ -51,7 +51,7 @@ def _eligible(store: Store, cfg: Config, viewer: str, now: str, skip: set[int]) 
 
 def _references(store: Store, cfg: Config, members: set[str], number: int, now: str) -> list[tuple[str, str]]:
     """(question, best answer) of similar questions whose best answer people have not marked down."""
-    vec = store.embeddings(cfg.embed_model).get(number, [])  # a blank question has none
+    vec = store.embeddings(cfg.embed_model)[number]
     references = []
     for other, _ in nearest(vec, store, cfg, now, k=10, exclude=number):
         answers = store.answers(other)
@@ -83,12 +83,12 @@ def _reason_not_to_post(gh: GitHub, cfg: Config, members: set[str], viewer: str,
     issue = gh.get_question(number)
     authors = [
         c["user"]["login"].lower() for c in comments
-        if c["user"] and (post := parse_post(c["body"])) and post.kind == "answer"
+        if c["user"] and c["user"]["login"].lower() in members
+        and (post := parse_post(c["body"])) and post.kind == "answer"
     ]
-    # Not limited to members: a volunteer missing from the list must still not answer twice.
     if viewer in authors:
         return "you have already answered it"
-    if sum(author in members for author in authors) >= cfg.max_answers:
+    if len(authors) >= cfg.max_answers:
         return "it has enough answers"
     if issue["state"] != "open":
         return "it is closed"
@@ -107,12 +107,15 @@ def serve_once(
         sync(gh, store, now)
     except GitHubError as e:
         return [_github_error(0, e)]
+    members = store.members()
+    # Nobody sees a non-member's posts, and sync drops them, so every cycle would try the same questions again.
+    if viewer not in members:
+        return [Action("error", 0, "you are not on the members list")]
     try:
         index_missing(store, cfg, post)
     except ModelUnavailable as e:
         return [Action("error", 0, str(e))]
 
-    members = store.members()
     actions = []
     for q in _eligible(store, cfg, viewer, now, skip):
         prompt = build_answer_prompt(q.text, _references(store, cfg, members, q.number, now))
