@@ -562,3 +562,21 @@ def test_recording_a_generation_does_not_rely_on_the_cap_check_having_run(env, m
     env.question(1, author="ann")
     assert serve_once(**env.args) == [Action("answered", 1, "")]
     assert env.args["state"].spent == {"ann": [NOW]}
+
+
+def test_the_askers_own_answer_is_one_of_the_three(env):
+    env.question(1, author="ann", answer_authors=["bob", "cat"])
+    env.question(2, author="ann", answer_authors=["bob", "cat"])
+    env.gh.add_comment(1, 199, "ann", render_answer("mine", "human", [], True))
+    env.post.vote_reply("1")
+    actions = serve_once(**env.args)
+    # Question 1 is never tried: it is full, so it gets a vote and nothing else.
+    assert [(a.kind, a.question) for a in actions] == [("answered", 2), ("voted", 1)] and len(env.post.prompts) == 2
+
+
+def test_the_askers_own_answer_arriving_meanwhile_stops_a_fourth(env):
+    env.question(1, author="ann", answer_authors=["bob", "cat"])
+    mine = render_answer("mine", "human", [], True)
+    env.gh.on_list_comments(1, lambda: env.gh.add_comment(1, 199, "ann", mine))
+    args = env.args | {"cfg": replace(env.cfg, vote_wait_hours=100)}
+    assert serve_once(**args) == [Action("skipped", 1, "it has enough answers")] and env.gh.posted_comments == []

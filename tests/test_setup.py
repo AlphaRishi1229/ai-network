@@ -358,9 +358,9 @@ BOTH = 'answer_model = "gemma4:12b"\nembed_model = "embeddinggemma"\n'
 
 
 @pytest.mark.parametrize("extra, says", [
-    (BOTH, "It is path 1 (volunteer): answer, search and donate.\n"),
-    ('embed_model = "embeddinggemma"\n', "It is path 2 (search and donate): search and donate, no answering.\n"),
-    ("", "It is path 3 (donate only): donate, check, verdict, sync and stats.\n"),
+    (BOTH, "It is path 1 (volunteer): serve, search and donate.\n"),
+    ('embed_model = "embeddinggemma"\n', "It is path 2 (search and donate): search and donate, without serve.\n"),
+    ("", "It is path 3 (donate only): donate, answer, check, verdict, sync and stats.\n"),
 ])
 def test_readiness_is_said_only_after_the_checks_pass(setup, extra, says):
     setup.existing(OWN + extra)
@@ -392,7 +392,9 @@ def test_a_model_that_cannot_do_its_job_is_reported(setup, answer, embed, unfit)
     for model, key in unfit:
         assert f"{model}: cannot be the {key}, which needs {needs[key]}." in setup.out
     assert setup.out.count("cannot be") == len(unfit) and not READINESS.search(setup.out)
-    assert ("ollama pull gemma4:12b" in setup.out) is any(key == "answer_model" for _, key in unfit)
+    cannot_serve = any(key == "answer_model" for _, key in unfit)
+    assert ("ollama pull gemma4:12b" in setup.out) is cannot_serve
+    assert ("To volunteer:\n" in setup.out) is cannot_serve
 
 
 def test_unknown_capabilities_are_not_an_error(setup):
@@ -447,6 +449,7 @@ def test_an_existing_file_is_told_which_line_to_add(setup, extra, line, not_said
     assert setup.run() == 0, setup.err
     assert "To start over from an empty file, move it aside" in setup.out
     assert line is None or line in setup.out
+    assert ("To volunteer as well:\n" in setup.out) is extra.startswith("embed_model")
     assert not_said is None or not_said not in setup.out
 
 

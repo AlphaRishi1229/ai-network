@@ -344,3 +344,10 @@ def test_a_members_list_that_has_become_empty_stops_the_vote(env):
     env.gh.on_list_comments(1, env.gh.members.clear)
     assert serve_once(**env.args) == [Action("error", 1, "the members list is empty", github_error=True)]
     assert env.gh.reactions_made == []
+
+
+def test_the_vote_may_choose_the_askers_own_answer(env):
+    env.question(1, author="ann", answer_authors=["bob", "cat"])
+    env.gh.add_comment(1, 199, "ann", render_answer("mine", "human", [], True), created_at=NOW)
+    env.post.vote_reply("3")
+    assert serve_once(**env.args) == [Action("voted", 1, "answer 199")] and env.gh.reactions_made == [(199, "rocket")]

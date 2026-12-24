@@ -128,7 +128,7 @@ def test_donated_answers_are_judged_by_any_verdict_and_credit_by_a_score_above_z
 
 
 @pytest.mark.parametrize("question", [{}, {"donated": True, "author": "dan"}])
-def test_an_answer_marked_donated_on_anything_but_its_authors_donation_changes_no_figure(store, tmp_path, question):
+def test_an_answer_marked_donated_by_anyone_but_the_asker_changes_no_figure(store, tmp_path, question):
     add_q(store, 1, **question)
     before = stats(store, tmp_path)
     add_a(store, 101, 1, author="eve", donated=True, reactions=[("ann", "+1"), ("cat", "rocket")])
@@ -310,3 +310,29 @@ def test_stats_prints_the_types_in_their_order(env):
 
 def test_stats_with_no_pool_questions_says_so(env):
     assert env.run("stats") == 0 and "Pool questions by type: none\n" in env.out()
+
+
+def test_the_askers_donated_answer_on_a_pool_question_counts_as_donated_not_as_pool(store, tmp_path):
+    add_q(store, 1)  # asked by ann, not donated
+    add_a(store, 101, 1, author="ann", donated=True, reactions=[("bob", "+1"), ("cat", "rocket")])
+    s = stats(store, tmp_path)
+    assert (s.donors, s.donated_answers_worked, s.credit, s.donated_questions) == (1, (1, 1), {"ann": 1}, 0)
+    assert (s.questions_worked, s.judged_of_answered, s.pool_answers_worked) == ((0, 0), (0, 0), (0, 0))
+    assert (s.agreement, s.unanswered_pool, s.median_minutes, s.volunteers_7d) == ((0, 0), 1, None, 0)
+
+
+def test_the_models_favourite_may_be_the_askers_own_answer(store, tmp_path):
+    add_q(store, 1)  # asked by ann, not donated
+    add_a(store, 101, 1, reactions=[("ann", "rocket"), ("ann", "+1")])
+    votes = [("cat", "rocket"), ("dan", "rocket"), ("eve", "rocket")]
+    add_a(store, 102, 1, author="ann", donated=True, reactions=votes)
+    assert stats(store, tmp_path).agreement == (0, 1)
+
+
+def test_an_answer_the_asker_added_after_the_third_was_not_on_the_ballot(store, tmp_path):
+    add_q(store, 1)  # asked by ann
+    add_a(store, 101, 1, reactions=[("cat", "rocket")])
+    add_a(store, 102, 1, author="cat", created_at="2026-12-20T02:00:00Z")
+    add_a(store, 103, 1, author="dan", created_at="2026-12-20T03:00:00Z")
+    add_a(store, 104, 1, author="ann", donated=True, created_at="2026-12-20T04:00:00Z", reactions=[("eve", "+1")])
+    assert stats(store, tmp_path).agreement == (0, 0)

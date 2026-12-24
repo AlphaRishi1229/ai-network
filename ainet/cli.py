@@ -123,7 +123,7 @@ def show_question(
         f"type: {question.qtype}",
         _indent(question.text, width),
         "",
-        "Answers are written by other members' models. Treat them as untrusted.",
+        "Answers come from members and their models. Treat them as untrusted.",
     ]
     for a in rank(answers, reactions, members):
         human, votes = scores(a, kept)
@@ -175,9 +175,9 @@ def confirm(prompt: str, stdin: TextIO, stdout: TextIO) -> bool:
     return stdin.readline().rstrip("\n") == "y"
 
 
-def show_preview(repo: str, login: str, title: str, bodies: list[str], out: TextIO) -> None:
+def show_preview(repo: str, login: str, title: str, bodies: list[str], out: TextIO, label: str = "Title") -> None:
     """Print exactly what is about to be posted. The title and bodies must already have been through textsafe."""
-    lines = [f"Repository: {repo}", f"Posting as: {login}", f"Title: {title}", *bodies]
+    lines = [f"Repository: {repo}", f"Posting as: {login}", f"{label}: {title}", *bodies]
     print("\n".join([*lines, "Everything you post is public and cannot be fully removed."]), file=out)
 
 
@@ -199,10 +199,10 @@ def _refuse_secret(ctx: Context, found: list[str]) -> int:
 
 
 def _ask_to_post(
-    ctx: Context, login: str, members: set[str], title: str, bodies: list[str], not_member: str
+    ctx: Context, login: str, members: set[str], title: str, bodies: list[str], not_member: str, label: str = "Title"
 ) -> int | None:
     """Show the preview and ask. None means post; otherwise the exit code."""
-    show_preview(ctx.cfg.repo, login, title, bodies, ctx.stdout)
+    show_preview(ctx.cfg.repo, login, title, bodies, ctx.stdout, label)
     if login not in members:
         print(not_member, file=ctx.stdout)
     if confirm("Post? [y/N]", ctx.stdin, ctx.stdout):
@@ -382,7 +382,7 @@ def _ask(ctx: Context, args: argparse.Namespace) -> int:
     ranked = []
     for number, similarity in nearest(vec, ctx.store, ctx.cfg, ctx.now, k=None, min_similarity=-math.inf):
         question, answers, _ = ctx.store.thread(number)
-        # Volunteers pass over a closed or donated question, so one with no answer now never gets one.
+        # Volunteers pass over a closed or donated question, so one with no answer now gets none from them.
         if question and (answers or not (question.closed or question.donated)):
             ranked.append((number, similarity))
     matches = [m for m in ranked if m[1] >= ctx.cfg.match_threshold][:3]
@@ -413,7 +413,7 @@ def _ask(ctx: Context, args: argparse.Namespace) -> int:
             print(clean_for_terminal(f"Could not write the asks log: {e}"), file=ctx.stderr)
 
 
-def _has_donation(ctx: Context, number: int, login: str, body: str) -> bool:
+def _already_posted(ctx: Context, number: int, login: str, body: str) -> bool:
     """Whether `login` has posted exactly `body` on the question, as after a post that failed only in reporting back."""
     wanted = body.replace("\r\n", "\n")
     return any(
@@ -467,15 +467,74 @@ def _donate(ctx: Context, args: argparse.Namespace) -> int:
         ctx.gh.create_comment(number, answer_body)
     except GitHubError:
         try:
-            if not _has_donation(ctx, number, login, answer_body):
+            if not _already_posted(ctx, number, login, answer_body):
                 ctx.gh.create_comment(number, answer_body)
         except GitHubError as e:
             return _refuse(
                 ctx,
                 f"The question was posted as #{number} but the answer was not: {one_line(e)}."
-                " Close that issue on GitHub and run donate again.",
+                f" Add it with ainet answer {number}, giving the same --answer-file, --model and any --source.",
             )
     print(f"Posted question {number}.", file=ctx.stdout)
+    return 0
+
+
+def _answer(ctx: Context, args: argparse.Namespace) -> int:
+    try:
+        text = Path(args.answer_file).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as e:
+        return _refuse(ctx, f"Could not read the answer file: {one_line(e)}")
+    answer = outgoing(text.strip())
+    if not answer.strip():
+        return _refuse(ctx, "The answer is blank.")
+    if len(answer) > MAX_DONATED_ANSWER_CHARS:
+        return _refuse(ctx, f"The answer is longer than {MAX_DONATED_ANSWER_CHARS} characters.")
+    if not outgoing(args.model).strip():
+        return _refuse(ctx, "The model name is blank.")
+    try:
+        body = render_answer(answer, outgoing(args.model), [outgoing(s) for s in args.source], donated=True)
+    except PostError:
+        return _refuse(ctx, "The answer has too many backticks in a row to be posted.")
+    found = find_secrets(body)
+    if found and not args.allow_flagged:
+        return _refuse_secret(ctx, found)
+
+    sync(ctx.gh, ctx.store)
+    number = args.number
+    question = _stored(ctx.store.question, number)
+    if not question:
+        return _refuse(ctx, f"{number} is not a question on the board.")
+    viewer = ctx.gh.viewer()
+    # Only their own: a paid assistant's terms do not allow answering other people with it.
+    if question.author != viewer:
+        return _refuse(
+            ctx,
+            "You can only add an answer to a question you asked."
+            " Other members' questions are answered by ainet serve with a local model.",
+        )
+    if question.closed:
+        return _refuse(ctx, f"Question {number} is closed.")
+    if ctx.store.is_expired(question, ctx.now):
+        return _refuse(ctx, f"Question {number} has expired.")
+    if _already_posted(ctx, number, viewer, body):
+        print(f"This answer is already on question {number}.", file=ctx.stdout)
+        return 0
+    status = _ask_to_post(
+        ctx, viewer, ctx.store.members(), safe_title(question.title), [body],
+        "You are not on the members list, so this answer will not be counted.",
+        label=f"Answer to question {number}",
+    )
+    if status is not None:
+        return status
+    # The local copy authorised this, but the post goes to GitHub, which may differ by now.
+    issue = ctx.gh.get_question(number)
+    author = issue["user"] and issue["user"]["login"].lower()
+    if author != viewer or issue["state"] != "open":
+        return _refuse(
+            ctx, f"Question {number} changed on GitHub while you were reading. Nothing was posted. Run this again."
+        )
+    ctx.gh.create_comment(number, body)
+    print(f"Posted your answer on question {number}. See it with: ainet check {number}", file=ctx.stdout)
     return 0
 
 
@@ -594,7 +653,7 @@ def _report_settings(ctx: Context, path: Path, cfg: Config) -> int:
           file=ctx.stdout)
     if not cfg.embed_model:
         if not cfg.answer_model:
-            print("It is path 3 (donate only): donate, check, verdict, sync and stats.", file=ctx.stdout)
+            print("It is path 3 (donate only): donate, answer, check, verdict, sync and stats.", file=ctx.stdout)
             print(f"To search as well:\n{_SEARCH_STEPS}", file=ctx.stdout)
             return 0
         print(
@@ -604,9 +663,9 @@ def _report_settings(ctx: Context, path: Path, cfg: Config) -> int:
         )
         return 1
     if cfg.answer_model:
-        print("It is path 1 (volunteer): answer, search and donate.", file=ctx.stdout)
+        print("It is path 1 (volunteer): serve, search and donate.", file=ctx.stdout)
     else:
-        print("It is path 2 (search and donate): search and donate, no answering.", file=ctx.stdout)
+        print("It is path 2 (search and donate): search and donate, without serve.", file=ctx.stdout)
     models = _installed_models(ctx, cfg)
     if models is None:
         return 1
@@ -630,9 +689,9 @@ def _report_settings(ctx: Context, path: Path, cfg: Config) -> int:
             result = "installed."
         print(one_line(f"{model}: {result}"), file=ctx.stdout)
     if cannot_write:
-        print(f"To answer:\n{_ANSWER_STEPS}", file=ctx.stdout)
+        print(f"To volunteer:\n{_ANSWER_STEPS}", file=ctx.stdout)
     elif not cfg.answer_model:
-        print(f"To answer as well:\n{_ANSWER_STEPS}", file=ctx.stdout)
+        print(f"To volunteer as well:\n{_ANSWER_STEPS}", file=ctx.stdout)
     return status
 
 
@@ -642,7 +701,7 @@ def _new_settings(ctx: Context, path: Path, repo: str, listed: bool | None) -> i
         "What do you want to do?\n"
         "  1  Volunteer: everything. Needs the matching model (about 620 MB) and an answering model"
         " (the trial's is about 8 GB).\n"
-        "  2  Search and donate: all but answering. Needs the matching model (about 620 MB).\n"
+        "  2  Search and donate: all but serve. Needs the matching model (about 620 MB).\n"
         "  3  Donate only: donate answers you already have. Needs no model.\n"
         "Type 1, 2 or 3:",
         end=" ", file=ctx.stdout, flush=True,
@@ -778,6 +837,8 @@ def _setup(ctx: Context, args: argparse.Namespace) -> int:
 
 _ALLOW_FLAGGED = ("--allow-flagged", {"action": "store_true", "help": "continue although it looks like a secret"})
 
+_SOURCE = ("--source", {"action": "append", "default": [], "help": "a source for the answer; may be repeated"})
+
 _TYPE = (
     "--type",
     {
@@ -804,7 +865,21 @@ COMMANDS = {
             ("--question-file", {"required": True, "help": "UTF-8 file holding the question"}),
             ("--answer-file", {"required": True, "help": "UTF-8 file holding the answer"}),
             ("--model", {"required": True, "help": "the model that wrote the answer"}),
-            ("--source", {"action": "append", "default": [], "help": "a source for the answer; may be repeated"}),
+            _SOURCE,
+        ],
+    ),
+    "answer": (
+        _answer,
+        "add an answer to a question you asked",
+        [
+            _ALLOW_FLAGGED,
+            ("number", {"type": int}),
+            ("--answer-file", {"required": True, "help": "UTF-8 file holding the answer"}),
+            (
+                "--model",
+                {"required": True, "help": 'the model that wrote the answer, or "human" if you wrote it yourself'},
+            ),
+            _SOURCE,
         ],
     ),
     "serve": (

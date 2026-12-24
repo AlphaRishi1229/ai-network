@@ -27,6 +27,7 @@ class Stats:
     by_type: dict[str, tuple[int, tuple[int, int]]]  # type -> (pool questions, its share of `questions_worked`)
     judged_of_answered: tuple[int, int]
     pool_answers_worked: tuple[int, int]  # of the pool answers someone judged
+    # A donated answer is one marked donated by its question's author, whether or not the question is donated.
     donated_answers_worked: tuple[int, int]  # of the donated answers someone judged
     agreement: tuple[int, int]
     median_minutes: float | None
@@ -89,15 +90,15 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
     for q in store.questions():
         here, got = answers[q.number], reactions[q.number]
 
+        # Marked donated by anyone but the asker counts nowhere.
+        own = [a for a in here if a.donated and a.author == q.author]
+        donors.update(a.author for a in own)
+        for a, useful in _verdicts(own, got, members):
+            donated_verdicts.append(useful)
+            if useful:
+                credit[a.author] += 1
         if q.donated:
-            # A donated answer is one on its author's own donated question; any other marked donated counts nowhere.
-            own = [a for a in here if a.donated and a.author == q.author]
-            donors.update(a.author for a in own)
             donations += bool(own)
-            for a, useful in _verdicts(own, got, members):
-                donated_verdicts.append(useful)
-                if useful:
-                    credit[a.author] += 1
             continue
 
         week = age(q.created_at) // _WEEK
@@ -113,7 +114,9 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
         first = min(datetime.fromisoformat(a.created_at) for a in pool)
         minutes.append(max((first - datetime.fromisoformat(q.created_at)).total_seconds() / 60, 0))
         volunteers.update(a.author for a in pool if age(a.created_at) < _WEEK)
-        agreed.append(agreement(pool, got, members))
+        first_three = sorted(here, key=lambda a: (a.created_at, a.comment_id))[:3]
+        # Models vote at three answers, so an asker's answer added later was not on the ballot.
+        agreed.append(agreement(pool + [a for a in own if a in first_three], got, members))
         worked.append(verdict)
         pool_verdicts += [useful for _, useful in _verdicts(pool, got, members)]
 
