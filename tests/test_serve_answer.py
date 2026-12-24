@@ -177,7 +177,7 @@ def test_prompt_is_the_rules_then_the_question_then_the_references(env):
     assert prompt.startswith(ANSWER_RULES) and prompt.count(NOTE) == 2
     order = [prompt.index(part) for part in ("why?", NOTE, "old question", "old answer", "zzz")]
     assert order == sorted(order)
-    fits = 1200 - len("zzz")  # a short question leaves the answer the rest of the budget
+    fits = 1200 - len("    zzz") - len("    ")  # a short question leaves the answer the rest of the budget
     assert "b" * fits in prompt and "b" * (fits + 1) not in prompt
 
 
@@ -242,9 +242,9 @@ def test_long_texts_are_cut(env):
     env.post.set_all_vectors_equal()
     serve_once(**env.args)
     p = env.post.prompts[0]
-    assert "q" * 2000 in p and "q" * 2001 not in p
-    assert "r" * 300 in p and "r" * 301 not in p
-    assert "a" * 900 in p and "a" * 901 not in p
+    assert "q" * 1996 in p and "q" * 1997 not in p  # each cap includes the four spaces of indentation
+    assert "r" * 296 in p and "r" * 297 not in p
+    assert "a" * 896 in p and "a" * 897 not in p
 
 
 def test_bad_model_output_is_not_posted_and_not_retried(env):

@@ -150,7 +150,7 @@ def _votable(
     for q in store.questions():
         if q.number in state.vote_retry_after or q.donated or not q.text.strip() or store.is_expired(q, now):
             continue
-        if cfg.serve_only and q.author not in cfg.serve_only:
+        if cfg.serve_only and q.author not in (*cfg.serve_only, viewer):  # their own questions always count
             continue
         answers = store.answers(q.number)
         if len(answers) < cfg.max_answers and datetime.fromisoformat(q.created_at) > waited_since:
@@ -158,7 +158,7 @@ def _votable(
         others = [a for a in answers if a.author != viewer]
         voted = any(r.user == viewer and r.content == "rocket" for a in answers for r in store.reactions(a.comment_id))
         if len(others) >= 2 and not voted:
-            votable.append((q, others))
+            votable.append((q, others[: cfg.max_answers]))  # a posting race can leave more
     return votable
 
 

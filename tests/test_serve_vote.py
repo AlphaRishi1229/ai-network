@@ -8,7 +8,10 @@ from conftest import NOW
 
 from ainet.format import render_answer
 from ainet.gh import GitHubError
-from ainet.llm import VOTE_RULES, ModelUnavailable, build_vote_prompt, parse_vote
+from ainet.llm import (
+    ANSWER_RULES, MAX_QUESTION_CHARS, MAX_REFERENCE_CHARS, VOTE_RULES, ModelUnavailable, build_answer_prompt,
+    build_vote_prompt, parse_vote,
+)
 from ainet.serve import Action, serve_once
 
 NOW_PLUS_5H59 = "2026-12-24T05:59:00Z"
@@ -57,7 +60,7 @@ def test_serve_only_limits_voting_too(env):
     full(env, 3, author="me")
     env.post.vote_reply("1")
     args = env.args | {"cfg": replace(env.cfg, serve_only=("eve",))}
-    assert voted(serve_once(**args)) == [2] and len(env.post.prompts) == 1
+    assert voted(serve_once(**args)) == [2, 3] and len(env.post.prompts) == 2
 
 
 def test_a_closed_question_still_gets_a_vote(env):
@@ -100,7 +103,7 @@ def test_the_answers_are_offered_in_creation_order(env):
     env.gh.add_comment(1, 1, "eve", render_answer("answer by eve", "m", [], False), created_at=NOW)  # lowest id, newest
     env.gh.add_reaction(env.comment_id(1, "dan"), "ann", "+1")  # ranked first, still offered third
     env.post.vote_reply("4")
-    serve_once(**env.args)
+    serve_once(**(env.args | {"cfg": replace(env.cfg, max_answers=4)}))
     p = env.post.prompts[-1]
     assert all(f"\nAnswer {n}:\n    answer by {who}\n" in p for n, who in enumerate(["bob", "cat", "dan", "eve"], 1))
     assert env.gh.reactions_made == [(1, "rocket")]
@@ -109,14 +112,36 @@ def test_the_answers_are_offered_in_creation_order(env):
 def test_vote_prompt_shape(env):
     env.question(1, author="me", text="which?", answer_authors=["bob", "cat", "dan"], answer_texts={"bob": "x" * 5000})
     env.post.vote_reply("1"); serve_once(**env.args); p = env.post.prompts[-1]
-    assert p.startswith(VOTE_RULES) and "which?" in p and "x" * 1201 not in p and "\nAnswer 3:\n" in p
+    assert p.startswith(VOTE_RULES) and "which?" in p and "x" * 1196 in p and "x" * 1197 not in p and "\nAnswer 3:\n" in p
 
 
 def test_vote_prompt_labels_and_cuts():
     prompt = build_vote_prompt("why?", ["a", "b"])
     assert prompt == f"{VOTE_RULES}\nQuestion:\n    why?\n\nAnswer 1:\n    a\n\nAnswer 2:\n    b\n"
     long = build_vote_prompt("q" * 5000, ["a" * 5000, "b"])
-    assert "q" * 2000 in long and "q" * 2001 not in long and "a" * 1200 in long and "a" * 1201 not in long
+    assert "q" * 1996 in long and "q" * 1997 not in long and "a" * 1196 in long and "a" * 1197 not in long
+
+
+@pytest.mark.parametrize("first", range(1, 8))  # moves the cut to every place in an indented line
+def test_the_caps_include_the_indentation_and_a_cut_leaves_no_line_at_the_margin(first):
+    def lines(n):
+        return "b" * first + "\n" + "\n".join("a" * n)
+
+    asked = build_answer_prompt(lines(2000), []).removeprefix(f"{ANSWER_RULES}\nQuestion:\n").removesuffix("\n")
+    offered = build_vote_prompt("q", [lines(1200)]).split("\nAnswer 1:\n")[1].removesuffix("\n")
+    for block, cap in ((asked, MAX_QUESTION_CHARS), (offered, MAX_REFERENCE_CHARS)):
+        assert cap - 6 < len(block) <= cap
+        # A last line cut inside its indentation is only spaces.
+        assert all(line.startswith("    ") or not line.strip() for line in block.splitlines())
+
+
+def test_only_the_first_max_answers_by_others_are_offered(env):
+    env.question(1, author="ann", answer_authors=["me", "bob", "cat", "dan", "eve", "zed"])
+    env.post.vote_reply("4")
+    assert [a.detail for a in serve_once(**env.args)] == ["unreadable vote"] and env.gh.reactions_made == []
+    lines = env.post.prompts[-1].splitlines()
+    assert [line for line in lines if re.fullmatch(r"Answer [0-9]+:", line)] == ["Answer 1:", "Answer 2:", "Answer 3:"]
+    assert "    answer by dan" in lines and "    answer by eve" not in lines
 
 
 def test_no_line_of_board_text_starts_at_the_margin_of_the_vote_prompt():
