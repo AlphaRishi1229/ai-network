@@ -90,7 +90,7 @@ def list_models(cfg: Config, post=default_post) -> list[tuple[str, list | None]]
     if not isinstance(models, list) or not all(isinstance(m, dict) for m in models):
         raise _unexpected(url)
     found = [(m.get("name"), m.get("capabilities")) for m in models]
-    if not all(isinstance(name, str) and isinstance(can, list | None) for name, can in found):
+    if not all(isinstance(name, str) and name.strip() and isinstance(can, list | None) for name, can in found):
         raise _unexpected(url)
     return found
 

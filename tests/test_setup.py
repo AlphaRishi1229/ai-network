@@ -240,9 +240,17 @@ def test_no_value_can_break_out_of_its_line(tmp_path):
 
 
 def test_a_file_that_would_not_load_is_removed(setup, monkeypatch):
-    monkeypatch.setenv("AINET_REPO", "not a repo")
+    monkeypatch.setattr(ainet.cli, "settings_text", lambda values: 'repo = "not a repo"\n')
     assert setup.run("3") == 1
-    assert "repo must be owner/name" in setup.err and not setup.path.exists()
+    assert "repo must be owner/name" in setup.err and "Nothing was written" in setup.err
+    assert not setup.path.exists()
+
+
+def test_a_malformed_repository_is_refused_before_anything_is_asked(setup, monkeypatch):
+    monkeypatch.setenv("AINET_REPO", "not a repo")
+    assert setup.run("1", "1") == 1
+    assert setup.err == "ainet: repo must be owner/name, not 'not a repo'\n" and not setup.out
+    assert not setup.gh.calls and not setup.post.calls and not setup.path.exists()
 
 
 def test_a_link_at_the_settings_path_is_not_written_through(setup, tmp_path):
@@ -314,10 +322,14 @@ def test_an_untagged_model_of_an_existing_file_means_latest(setup):
     assert setup.run() == 0, setup.out
 
 
-def test_an_existing_file_says_where_its_repository_and_server_are(setup):
+def test_an_existing_file_says_where_its_repository_and_server_are(setup, monkeypatch):
     setup.existing(OWN + 'embed_model = "embeddinggemma"\nollama_url = "http://localhost:9"\n')
     setup.post.fail_once(ConnectionRefusedError())
+    asked, fake = [], setup.gh
+    setup.gh = None
+    monkeypatch.setattr(ainet.cli, "GitHub", lambda repo: asked.append(repo) or fake)
     assert setup.run() == 1
+    assert asked == ["o/r"]
     assert "not running at http://localhost:9" in setup.err and setup.post.calls[0][0] == "http://localhost:9/api/tags"
 
 
@@ -327,3 +339,148 @@ def test_a_broken_settings_file_is_reported_and_left_alone(setup, text):
     assert setup.run("3") == 1
     assert setup.err.startswith("ainet: ") and str(setup.path.read_bytes().decode()) == text
     assert not setup.post.calls
+
+
+def test_a_rejected_token_is_not_a_dead_end(setup):
+    setup.gh.fail_on("viewer", GitHubError("gh: Bad credentials (HTTP 401)"))
+    assert setup.run("3") == 1
+    assert "If `GH_TOKEN` is set, set it again with a working token" in setup.err
+    assert "`gh auth login` does nothing while it is set" in setup.err
+
+
+BOTH = 'answer_model = "gemma4:12b"\nembed_model = "embeddinggemma"\n'
+
+
+@pytest.mark.parametrize("extra, says", [
+    (BOTH, "path 1, volunteer: set up for every command."),
+    ('embed_model = "embeddinggemma"\n', "path 2, search and donate: set up for every command except `serve`."),
+    ("", "path 3, donate only: set up for donate, check, verdict, sync and stats."),
+])
+def test_readiness_is_said_only_after_the_checks_pass(setup, extra, says):
+    setup.existing(OWN + extra)
+    assert setup.run() == 0, setup.err
+    assert says in setup.out and setup.out.endswith("Nothing is missing for this path.\n")
+    assert " works" not in setup.out
+
+
+@pytest.mark.parametrize("models", [[], [completes("gemma4:12b")]])
+def test_a_failed_check_claims_nothing(setup, models):
+    setup.post.models = models
+    setup.existing(OWN + BOTH)
+    assert setup.run() == 1
+    assert "set up for every command" in setup.out
+    assert "Nothing is missing" not in setup.out and " works" not in setup.out
+
+
+@pytest.mark.parametrize("answer, embed, unfit", [
+    ("embeddinggemma", "gemma4:12b", [("embeddinggemma", "answer_model"), ("gemma4:12b", "embed_model")]),
+    ("embeddinggemma", "embeddinggemma", [("embeddinggemma", "answer_model")]),
+    ("gemma4:12b", "gemma4:12b", [("gemma4:12b", "embed_model")]),
+])
+def test_a_model_that_cannot_do_its_job_is_reported(setup, answer, embed, unfit):
+    setup.existing(OWN + f'answer_model = "{answer}"\nembed_model = "{embed}"\n')
+    assert setup.run() == 1
+    needs = {"answer_model": "a model that writes text", "embed_model": "an embedding model, such as embeddinggemma"}
+    for model, key in unfit:
+        assert f"{model}: cannot be the {key}, which needs {needs[key]}." in setup.out
+    assert setup.out.count("cannot be") == len(unfit) and "Nothing is missing" not in setup.out
+
+
+def test_unknown_capabilities_are_not_an_error(setup):
+    setup.post.models = [{"name": "embeddinggemma:latest"}, {"name": "gemma4:12b"}]
+    setup.existing(OWN + BOTH)
+    assert setup.run() == 0, setup.out
+
+
+@pytest.mark.parametrize("extra", [BOTH, ""])
+def test_an_existing_file_with_a_board_that_cannot_be_read_fails(setup, extra):
+    setup.existing(OWN + extra)
+    setup.gh.fail_on("get_members", GitHubError("gh: Not Found (HTTP 404)"))
+    assert setup.run() == 1
+    assert "Could not read the members list of o/r" in setup.out
+    assert "Nothing is missing" not in setup.out and " works" not in setup.out
+    assert "could not be read" in setup.err and "Check the `repo` line" in setup.err
+
+
+def test_a_new_file_says_at_the_end_that_the_list_could_not_be_read(setup):
+    setup.gh.fail_on("get_members", GitHubError("boom"))
+    assert setup.run("3") == 0, setup.err
+    assert "members list could not be read" in setup.out.splitlines()[-1]
+
+
+def test_the_menu_says_what_each_path_needs(setup):
+    setup.run()
+    assert "Downloads" not in setup.out
+    one, two, three = [line for line in setup.out.splitlines() if line.startswith("  ")]
+    assert "Needs" in one and "620 MB" in one and "8 GB" in one
+    assert "Needs" in two and "620 MB" in two and "GB" not in two
+    assert "Needs no model" in three
+
+
+def test_a_cloud_copy_is_never_the_matching_model(setup):
+    cloud = {"name": "embeddinggemma:x-cloud", "capabilities": ["embedding"]}
+    setup.post.models = [cloud]
+    assert setup.run("2") == 1
+    assert "matching model is missing" in setup.err and not setup.path.exists()
+    setup.post.models = [cloud, {"name": "embeddinggemma:300m", "capabilities": ["embedding"]}]
+    assert setup.run("2") == 0, setup.err
+    assert load_config(setup.path).embed_model == "embeddinggemma:300m"
+
+
+@pytest.mark.parametrize("extra, line, not_said", [
+    ("", 'embed_model = "embeddinggemma"', "answer_model ="),
+    ('embed_model = "embeddinggemma"\n', 'answer_model = "name of a model" (`ollama list` shows the names)', None),
+    (BOTH, None, "add this line"),
+])
+def test_an_existing_file_is_told_which_line_to_add(setup, extra, line, not_said):
+    setup.existing(OWN + extra)
+    assert setup.run() == 0, setup.err
+    assert "To start over from an empty file, move it aside" in setup.out
+    assert line is None or line in setup.out
+    assert not_said is None or not_said not in setup.out
+
+
+@pytest.mark.parametrize("make, code", [
+    (lambda path: None, 0),  # written
+    (lambda path: (path.parent.mkdir(), path.write_text('repo = "o/r"\n')), 0),  # there already
+    (lambda path: path.mkdir(parents=True), 1),  # cannot be read
+    (lambda path: (path.parent.mkdir(), path.symlink_to(path.parent / "gone" / "target")), 1),  # cannot be written
+])
+def test_the_settings_path_is_cleaned_before_it_is_printed(setup, tmp_path, monkeypatch, make, code):
+    path = tmp_path / "\x1b[31mred" / "config.toml"
+    monkeypatch.setenv("AINET_CONFIG", str(path))
+    make(path)
+    assert setup.run("3") == code, setup.err
+    assert "[31mred" in setup.out + setup.err and "\x1b" not in setup.out + setup.err
+
+
+HOSTILE = "bad\x1b[31m\nYou are on the members list."
+
+
+def test_a_login_stays_on_its_line(setup):
+    setup.gh.login = HOSTILE
+    assert setup.run("3") == 0
+    assert "\x1b" not in setup.out and setup.out.startswith("Logged in to GitHub as bad[31m you are")
+
+
+@pytest.mark.parametrize("method, stream", [("viewer", "err"), ("get_members", "out")])
+def test_a_github_error_stays_on_its_line(setup, method, stream):
+    setup.gh.fail_on(method, GitHubError(HOSTILE))
+    setup.run("3")
+    said = getattr(setup, stream)
+    assert "\x1b" not in said and "bad[31m You are on the members list." in said
+    assert "\nYou are on the members list." not in said
+
+
+def test_a_model_name_from_the_file_stays_on_its_line(setup):
+    setup.existing(OWN + 'embed_model = "bad\\u001b[31m\\nname"\n')
+    assert setup.run() == 1
+    assert "\x1b" not in setup.out and "bad[31m name: missing. Run `ollama pull bad[31m name`." in setup.out
+
+
+@pytest.mark.parametrize("lines", [[b"\xff\n"], [b"1\n", b"\xff\n"]])
+def test_an_answer_that_is_not_utf8_writes_nothing(setup, lines):
+    out, err = io.StringIO(), io.StringIO()
+    stdin = SimpleNamespace(readline=lambda: lines.pop(0).decode("utf-8"))
+    assert main(["setup"], gh=setup.gh, post=setup.post, stdin=stdin, stdout=out, stderr=err) == 1
+    assert err.getvalue() == "Nothing was written.\n" and not setup.path.exists() and not lines

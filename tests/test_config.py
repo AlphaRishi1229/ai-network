@@ -215,3 +215,14 @@ def test_max_answers_cannot_be_raised_above_three(tmp_path, value):
     assert load_config(_config_with(tmp_path, "max_answers", "3")).max_answers == 3
     with pytest.raises(ConfigError, match="max_answers must be at most 3"):
         load_config(_config_with(tmp_path, "max_answers", value))
+
+
+def test_with_no_settings_file_the_error_says_to_run_setup(tmp_path):
+    with pytest.raises(ConfigError, match="no settings file at .*config.toml.*Run `ainet setup`"):
+        load_config(tmp_path / "config.toml")
+
+
+def test_a_file_without_repo_still_says_to_set_it_there(tmp_path):
+    (tmp_path / "config.toml").write_text('embed_model = "e"\n')
+    with pytest.raises(ConfigError, match=r"missing config key: repo \(set it in "):
+        load_config(tmp_path / "config.toml")

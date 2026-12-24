@@ -33,6 +33,11 @@ def config_path() -> Path:
     return Path(os.environ.get("AINET_CONFIG") or Path.home() / ".ainet" / "config.toml")
 
 
+def check_repo(repo: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise ConfigError(f"repo must be owner/name, not {repo!r}")
+
+
 @dataclass(frozen=True)
 class Config:
     repo: str
@@ -64,6 +69,8 @@ def load_config(path: Path | None = None) -> Config:
     if os.environ.get("AINET_REPO"):
         data["repo"] = os.environ["AINET_REPO"]
     if not data.get("repo"):
+        if not path.exists():
+            raise ConfigError(f"there is no settings file at {path}, so no repo is set. Run `ainet setup`.")
         raise ConfigError(f"missing config key: repo (set it in {path})")
     values = {f.name: data[f.name] for f in fields(Config) if f.name in data}
     for key in ("repo", "answer_model", "embed_model", "ollama_url"):
@@ -81,8 +88,7 @@ def load_config(path: Path | None = None) -> Config:
     if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
         raise ConfigError(f"match_threshold must be a number from 0 to 1, not {threshold!r}")
     repo = values["repo"]
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
-        raise ConfigError(f"repo must be owner/name, not {repo!r}")
+    check_repo(repo)
     url = values.get("ollama_url", Config.ollama_url)
     if not re.fullmatch(_LOCAL_URL, url, re.IGNORECASE | re.ASCII):
         raise ConfigError("ollama_url must be http://127.0.0.1, localhost or [::1], with no user name or password")

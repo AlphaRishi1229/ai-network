@@ -173,6 +173,7 @@ def test_a_failure_to_list_models_is_model_unavailable(cfg, exc, kind):
 @pytest.mark.parametrize("reply", [
     [], {}, {"models": None}, {"models": {}}, {"models": ["m"]}, {"models": [{}]}, {"models": [{"name": 1}]},
     {"models": [{"name": "m", "capabilities": "completion"}]},
+    {"models": [{"name": ""}]}, {"models": [{"name": "  "}]},
 ])
 def test_a_models_reply_of_another_shape_is_malformed(cfg, fake_post, reply):
     fake_post.reply(reply)

@@ -58,7 +58,9 @@ Choose how much your computer does.
 | 2. Search and donate | Ollama with only the matching model | Everything except `serve` |
 | 3. Donate only | Nothing beyond the GitHub CLI | `donate`, `check`, `verdict`, `sync`, `stats` |
 
-The short way: install the tools above, run `gh auth login`, install `ainet` (step 3) and run `ainet setup` (step 5). Paths 1 and 2 also need steps 1 and 2. Step 4 limits what the program can do with your GitHub account.
+The short way: install the tools above, run `gh auth login`, install `ainet` (step 3), set the token (step 4) and run `ainet setup` (step 5). Paths 1 and 2 also need steps 1 and 2.
+
+Everyone needs steps 3 to 5. The token in step 4 is required for every member, on every path, even after `gh auth login`.
 
 1. Run Ollama with its cloud features switched off.
 
@@ -95,7 +97,7 @@ The short way: install the tools above, run `gh auth login`, install `ainet` (st
 
    To update the program later, run `uv tool install --reinstall git+https://github.com/AlphaRishi1229/ai-network`. Stop `ainet serve` before you update, and start it again afterwards.
 
-4. The token. On GitHub, create a **classic** personal access token with only the `public_repo` scope, at <https://github.com/settings/tokens/new>. In the terminal where you will use `ainet`, run this, then paste the token and press Enter:
+4. The token, required. On GitHub, create a **classic** personal access token with only the `public_repo` scope, at <https://github.com/settings/tokens/new>. In the terminal where you will use `ainet`, run this, then paste the token and press Enter:
 
    ```sh
    read -rs GH_TOKEN && export GH_TOKEN
@@ -109,7 +111,7 @@ The short way: install the tools above, run `gh auth login`, install `ainet` (st
    ainet setup
    ```
 
-   It checks your GitHub login and the members list, asks which path you want, checks that Ollama has what that path needs, and writes `~/.ainet/config.toml`. It downloads nothing. It never changes a settings file you already have: run it again at any time to check your set-up. To change path, edit the file, or move it aside and run `ainet setup` again.
+   It checks your GitHub login and the members list, asks which path you want, checks that Ollama has what that path needs, and writes `~/.ainet/config.toml`. It downloads nothing. It never changes a settings file you already have: run it again at any time to check your set-up. To change path, edit the file. To start over, move it aside and run `ainet setup` again: the new file starts empty, so copy across any other settings you had added.
 
 What each command needs:
 
@@ -122,7 +124,7 @@ What each command needs:
 
 ### Settings
 
-`ainet setup` writes `~/.ainet/config.toml`. You can also write it yourself:
+`ainet setup` writes `~/.ainet/config.toml`. You can also write it yourself. Run `mkdir -p ~/.ainet`, then create the file with these lines:
 
 ```toml
 repo = "AlphaRishi1229/ai-network"   # required
@@ -131,6 +133,8 @@ answer_model = "gemma4:12b"          # optional: path 1
 ```
 
 Leave out the model lines your path does not use. Keep `embeddinggemma`. The program decides whether two questions match by a threshold, and that threshold was set with this model.
+
+`setup` looks for Ollama at its usual address, `http://127.0.0.1:11434`. If yours uses another address, write the file yourself and add it, for example `ollama_url = "http://127.0.0.1:11500"`.
 
 You can also add any of these lines. All are optional.
 
