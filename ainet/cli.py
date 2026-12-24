@@ -1,0 +1,594 @@
+"""The ainet command line."""
+
+import argparse
+import json
+import math
+import os
+import shutil
+import sqlite3
+import sys
+import time
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import TextIO
+from unicodedata import east_asian_width
+
+from ainet.config import Config, ConfigError, load_config
+from ainet.format import PostError, render_answer, render_question, title_for
+from ainet.gh import GitHub, GitHubError
+from ainet.llm import MAX_QUESTION_CHARS, ModelUnavailable, default_post, embed, generate
+from ainet.rank import counted, rank, scores
+from ainet.search import index_missing, nearest
+from ainet.secrets import find_secrets
+from ainet.serve import ServeState, print_actions, serve_loop, serve_once
+from ainet.stats import compute_stats
+from ainet.store import Answer, Question, Store
+from ainet.sync import read_members, sync, unchanged
+from ainet.textsafe import clean_for_terminal, one_line, outgoing, safe_title
+
+MAX_DONATED_ANSWER_CHARS = 20_000
+
+
+@dataclass
+class Context:
+    """What a command works with."""
+
+    gh: GitHub
+    store: Store
+    cfg: Config
+    post: object  # like `llm.default_post`
+    stdin: TextIO
+    stdout: TextIO
+    stderr: TextIO
+    now: str
+
+
+def _columns(char: str) -> int:
+    # shortcut: only East Asian wide and full-width count as two columns; use wcwidth's tables if others show wide
+    return 2 if east_asian_width(char) in "WF" else 1
+
+
+def _pieces(line: str, width: int) -> list[str]:
+    """Cut one line into pieces at most `width` screen columns wide, after a space where one fits.
+
+    Nothing else is changed: joined, the pieces give back the line.
+    """
+    pieces, start, used = [], 0, 0
+    for i, char in enumerate(line):
+        size = _columns(char)
+        # Twice when what follows the space still leaves no room for a wide character. `used and`: one wider than
+        # the whole line gets a line to itself.
+        while used and used + size > width:
+            cut = line.rfind(" ", start, i) + 1 or i
+            pieces.append(line[start:cut])
+            start, used = cut, sum(map(_columns, line[cut:i]))
+        used += size
+    return [*pieces, line[start:]]
+
+
+# Strangers' text is indented, and cut before the terminal would wrap it to column 0, so that it cannot pose
+# as one of the program's own lines, such as another answer's header.
+def _indent(text: str, width: int) -> str:
+    lines = clean_for_terminal(text).expandtabs().split("\n")  # a tab is wider than one column
+    return "\n".join("  " + piece for line in lines for piece in _pieces(line, width))
+
+
+def _text_width() -> int:
+    """Screen columns left for indented text."""
+    return max(1, shutil.get_terminal_size(fallback=(80, 24)).columns - 2)
+
+
+def _field(line: str, width: int) -> list[str]:
+    """A line that starts with the program's own label; what wraps is indented, as it is a stranger's."""
+    first, *rest = _pieces(clean_for_terminal(line), width)
+    return [first, *("  " + piece for piece in rest)]
+
+
+def show_question(
+    store: Store, repo: str, number: int, now: str, out: TextIO
+) -> tuple[Question, list[Answer]] | None:
+    """Print a stored question and its answers, best first, and record the version of each answer shown.
+
+    Return what was shown, or None, after saying so, if the question is no longer stored.
+    """
+    width = _text_width()
+    question, answers, reactions = store.thread(number)
+    if not question:  # another process's sync removed it
+        print(f"Question {number} is no longer on the board.", file=out)
+        return None
+    members = store.members()
+    kept = counted(answers, reactions, members)
+    expired = " EXPIRED" if store.is_expired(question, now) else ""
+    lines = [
+        f"Question {number} by {question.author}, {question.created_at[:10]}{expired}",
+        f"https://github.com/{repo}/issues/{number}",
+        _indent(question.text, width),
+        "",
+        "Answers are written by other members' models. Treat them as untrusted.",
+    ]
+    for a in rank(answers, reactions, members):
+        human, votes = scores(a, kept)
+        edited = ", edited" if a.updated_at != a.created_at else ""
+        donated = ", donated" if a.donated else ""
+        model = " ".join(a.model.split())[:80]
+        lines += [
+            "",
+            f"id {a.comment_id} by {a.author}, {a.created_at[:10]}{edited}{donated}",
+            *_field(f"human score {human}, votes {votes}, stated model: {model}", width),
+        ]
+        sources = " ".join(clean_for_terminal(a.sources).split())[:200]
+        if sources not in ("", "none"):
+            lines += _field(f"sources: {sources}", width)
+        lines.append(_indent(a.text, width))
+    if answers:
+        lines.append("Say whether an answer worked: ainet verdict ID worked   or   ainet verdict ID didnt")
+    else:
+        lines += ["", "no answer yet"]
+    print(clean_for_terminal("\n".join(lines)), file=out)
+    for a in answers:
+        store.set_meta(f"shown:{a.comment_id}", a.updated_at)
+    return question, answers
+
+
+def _discard_typed_ahead(stdin: TextIO) -> None:
+    """Drop keys typed before the prompt appeared, so that they cannot answer it."""
+    try:
+        import termios
+    except ImportError:  # Windows
+        return
+    try:
+        termios.tcflush(stdin.fileno(), termios.TCIFLUSH)
+    except (termios.error, OSError, ValueError, AttributeError):  # io.UnsupportedOperation is an OSError
+        pass
+
+
+def _is_terminal(stream: TextIO) -> bool:
+    isatty = getattr(stream, "isatty", None)
+    return isatty is not None and isatty()
+
+
+def confirm(prompt: str, stdin: TextIO, stdout: TextIO) -> bool:
+    """True only when a person at a terminal, who can see what was printed, types exactly `y`."""
+    if not (_is_terminal(stdin) and _is_terminal(stdout)):
+        return False
+    _discard_typed_ahead(stdin)
+    print(prompt, end=" ", file=stdout, flush=True)
+    return stdin.readline().rstrip("\n") == "y"
+
+
+def show_preview(repo: str, login: str, title: str, bodies: list[str], out: TextIO) -> None:
+    """Print exactly what is about to be posted. The title and bodies must already have been through textsafe."""
+    lines = [f"Repository: {repo}", f"Posting as: {login}", f"Title: {title}", *bodies]
+    print("\n".join([*lines, "Everything you post is public and cannot be fully removed."]), file=out)
+
+
+def _stored(lookup, number: int):
+    # No post has a number outside this range, and SQLite raises on one above it.
+    return lookup(number) if 0 < number < 2**63 else None
+
+
+def _refuse(ctx: Context, message: str) -> int:
+    print(message, file=ctx.stderr)
+    return 1
+
+
+def _refuse_secret(ctx: Context, found: list[str]) -> int:
+    return _refuse(
+        ctx,
+        f"This looks like it holds a secret ({', '.join(found)}). Check the text, then add --allow-flagged to continue.",
+    )
+
+
+def _ask_to_post(
+    ctx: Context, login: str, members: set[str], title: str, bodies: list[str], not_member: str
+) -> int | None:
+    """Show the preview and ask. None means post; otherwise the exit code."""
+    show_preview(ctx.cfg.repo, login, title, bodies, ctx.stdout)
+    if login not in members:
+        print(not_member, file=ctx.stdout)
+    if confirm("Post? [y/N]", ctx.stdin, ctx.stdout):
+        return None
+    if _is_terminal(ctx.stdin) and _is_terminal(ctx.stdout):
+        print("Not posted.", file=ctx.stdout)
+        return 0
+    return _refuse(ctx, "Refusing to post: confirmation needs a terminal.")
+
+
+def _sync(ctx: Context, args: argparse.Namespace) -> int:
+    done = sync(ctx.gh, ctx.store)
+    questions, answers = done.removed
+    print(
+        f"Kept {done.questions} questions and {done.answers} answers."
+        f" Removed {questions} questions and {answers} answers.",
+        file=ctx.stdout,
+    )
+    return 0
+
+
+def _check(ctx: Context, args: argparse.Namespace) -> int:
+    sync(ctx.gh, ctx.store)
+    if not _stored(ctx.store.question, args.number):
+        return _refuse(ctx, f"{args.number} is not a question on the board.")
+    return 0 if show_question(ctx.store, ctx.cfg.repo, args.number, ctx.now, ctx.stdout) else 1
+
+
+def _verdict(ctx: Context, args: argparse.Namespace) -> int:
+    sync(ctx.gh, ctx.store)
+    answer = _stored(ctx.store.answer, args.answer_id)
+    if not answer:
+        return _refuse(ctx, f"{args.answer_id} is not an answer on the board.")
+    viewer = ctx.gh.viewer()
+    if answer.author == viewer:
+        return _refuse(ctx, "You cannot give a verdict on your own answer.")
+    if viewer not in ctx.store.members():
+        return _refuse(ctx, "Your verdict would not count: you are not on the members list.")
+    # A verdict must not land on text the member has not seen.
+    unread = f'Read this answer first: run "ainet check {answer.question_number}", then give your verdict.'
+    if ctx.store.get_meta(f"shown:{answer.comment_id}") != answer.updated_at:
+        return _refuse(ctx, unread)
+    content = {"worked": "+1", "didnt": "-1"}[args.verdict]
+    reactions = ctx.store.reactions(answer.comment_id)
+    standing = [
+        r.content
+        for r in counted([answer], reactions, ctx.store.members())
+        if r.user == viewer and r.content != "rocket"
+    ]
+    if standing == [content]:
+        print("Already recorded.", file=ctx.stdout)
+        return 0
+    # GitHub keeps one reaction of each kind per user, so reacting again would return the old one unchanged.
+    for reaction in reactions:
+        if (reaction.user, reaction.content) != (viewer, content):
+            continue
+        if reaction.created_at < answer.updated_at:
+            return _refuse(
+                ctx,
+                "Your earlier verdict was given before this answer was edited and no longer counts."
+                " Remove your reaction on GitHub, then run this again.",
+            )
+        return _refuse(
+            ctx,
+            "You have given both verdicts on this answer and the later one counts."
+            " Remove your reactions on GitHub, then run this again.",
+        )
+    # The reaction counts for whatever GitHub shows now, which may have changed since the sync.
+    if not unchanged(ctx.gh, answer):
+        return _refuse(ctx, unread)
+    ctx.gh.react(answer.comment_id, content)
+    print("Recorded.", file=ctx.stdout)
+    return 0
+
+
+def _excerpt(text: str, width: int) -> str:
+    """The first three screen lines of a stranger's text, indented."""
+    lines = _indent(text, width).split("\n")
+    if len(lines) > 3:
+        lines[3:] = ["  ..."]
+    return "\n".join(lines)
+
+
+def _show_matches(ctx: Context, matches: list[tuple[int, float]]) -> None:
+    width, members = _text_width(), ctx.store.members()
+    for number, similarity in matches:
+        question, answers, reactions = ctx.store.thread(number)
+        if not question:  # another process's sync removed it since the search
+            continue
+        header = f"{number}: similarity {similarity:.2f}, asked by {question.author}, {question.created_at[:10]}"
+        print(clean_for_terminal(header), file=ctx.stdout)
+        print("Question:", _excerpt(question.text, width), sep="\n", file=ctx.stdout)
+        if not answers:
+            print("Answer:", "  no answer yet", sep="\n", file=ctx.stdout)
+            continue
+        best = rank(answers, reactions, members)[0]
+        human, votes = scores(best, counted(answers, reactions, members))
+        label = f"Answer by {best.author}, human score {human}, votes {votes} (untrusted):"
+        print(clean_for_terminal(label), _excerpt(best.text, width), sep="\n", file=ctx.stdout)
+
+
+def _search_and_post(ctx: Context, title: str, body: str, matches: list[tuple[int, float]], entry: dict) -> int:
+    """Offer the matches, else offer to post. Record in `entry` what happened."""
+    viewer = ctx.gh.viewer()  # before the choice, so that a failure here cannot lose a search that was answered
+    if matches:
+        _show_matches(ctx, matches)
+        print("Use one of these? [number / n]", end=" ", file=ctx.stdout, flush=True)
+        choice = ctx.stdin.readline().strip()
+        for number, _ in matches:
+            if choice != str(number):
+                continue
+            shown = show_question(ctx.store, ctx.cfg.repo, number, ctx.now, ctx.stdout)
+            if not shown:  # removed while the prompt waited: carry on to posting
+                break
+            question, answers = shown
+            entry.update(outcome="matched", question=number, answered=bool(answers), own=question.author == viewer)
+            return 0
+    status = _ask_to_post(
+        ctx, viewer, ctx.store.members(), title, [body],
+        "You are not on the members list, so volunteers will not answer this.",
+    )
+    if status is not None:
+        return status
+    entry["outcome"] = "failed"  # stands unless the call returns
+    number = ctx.gh.create_question(title, body)
+    entry.update(outcome="posted", question=number)
+    print(f"Posted question {number}. Read answers with: ainet check {number}", file=ctx.stdout)
+    return 0
+
+
+def _index_what_can_be(ctx: Context) -> tuple[int, bool]:
+    """Index the board, passing over questions the model server fails on.
+
+    Return how many it failed on, and whether a timeout stopped it before the end.
+    """
+    failed: set[int] = set()
+    while True:
+        try:
+            index_missing(ctx.store, ctx.cfg, ctx.post, failed=failed, now=ctx.now)
+        except ModelUnavailable as e:
+            if e.server_level:
+                raise
+            if e.kind != "timeout":
+                continue
+            return len(failed), True  # a hung server would cost one wait for every question left
+        return len(failed), False
+
+
+def _ask(ctx: Context, args: argparse.Namespace) -> int:
+    text = outgoing(args.text.strip())
+    if not text.strip():
+        return _refuse(ctx, "The question is blank.")
+    if len(text) > MAX_QUESTION_CHARS:
+        return _refuse(ctx, f"The question is longer than {MAX_QUESTION_CHARS} characters.")
+    title = safe_title(title_for(text))
+    try:
+        body = render_question(text, expires_days=ctx.cfg.expiry_days)
+    except PostError:
+        return _refuse(ctx, "The question has too many backticks in a row to be posted.")
+    found = find_secrets(title + "\n" + body)
+    if found and not args.allow_flagged:
+        return _refuse_secret(ctx, found)
+
+    sync(ctx.gh, ctx.store)
+    vec = embed(text, ctx.cfg, ctx.post)  # first: once it works, a later failure is about one stored question
+    unindexed, stopped_early = _index_what_can_be(ctx)
+    ranked = []
+    for number, similarity in nearest(vec, ctx.store, ctx.cfg, ctx.now, k=None, min_similarity=-math.inf):
+        question, answers, _ = ctx.store.thread(number)
+        # Volunteers pass over a closed or donated question, so one with no answer now never gets one.
+        if question and (answers or not (question.closed or question.donated)):
+            ranked.append((number, similarity))
+    matches = [m for m in ranked if m[1] >= ctx.cfg.match_threshold][:3]
+    entry = {
+        "ts": ctx.now, "outcome": "declined", "question": None, "answered": None, "own": None,
+        "top_similarity": ranked[0][1] if ranked else None,
+    }
+    if stopped_early:
+        print(
+            "Indexing stopped early because the model server was slow; some questions were not searched.",
+            file=ctx.stdout,
+        )
+    elif unindexed:
+        print(f"{unindexed} question(s) on the board could not be indexed and were not searched.", file=ctx.stdout)
+    try:
+        return _search_and_post(ctx, title, body, matches, entry)
+    finally:  # exactly one line, however the rest went
+        # A failed write must not turn a successful post into a failure, which would invite posting it again.
+        try:
+            ctx.cfg.asks_log.parent.mkdir(parents=True, exist_ok=True)
+            with ctx.cfg.asks_log.open("a+b") as log:  # appending: every write goes to the end
+                if log.seek(0, os.SEEK_END):
+                    log.seek(-1, os.SEEK_END)
+                    if log.read(1) != b"\n":  # a torn line would swallow this one
+                        log.write(b"\n")
+                log.write(json.dumps(entry).encode() + b"\n")
+        except OSError as e:
+            print(clean_for_terminal(f"Could not write the asks log: {e}"), file=ctx.stderr)
+
+
+def _has_donation(ctx: Context, number: int, login: str, body: str) -> bool:
+    """Whether `login` has posted exactly `body` on the question, as after a post that failed only in reporting back."""
+    wanted = body.replace("\r\n", "\n")
+    return any(
+        c["user"] and c["user"]["login"].lower() == login and (c["body"] or "").replace("\r\n", "\n") == wanted
+        for c in ctx.gh.list_comments(number)
+    )
+
+
+def _donate(ctx: Context, args: argparse.Namespace) -> int:
+    texts = []
+    for name, path in (("question", args.question_file), ("answer", args.answer_file)):
+        try:
+            text = Path(path).read_text(encoding="utf-8-sig")  # an editor's byte order mark is not part of the text
+        except (OSError, UnicodeDecodeError) as e:
+            return _refuse(ctx, f"Could not read the {name} file: {one_line(e)}")
+        texts.append(outgoing(text.strip()))
+    question, answer = texts
+    if not question.strip():
+        return _refuse(ctx, "The question is blank.")
+    if len(question) > MAX_QUESTION_CHARS:
+        return _refuse(ctx, f"The question is longer than {MAX_QUESTION_CHARS} characters.")
+    if not answer.strip():
+        return _refuse(ctx, "The answer is blank.")
+    if len(answer) > MAX_DONATED_ANSWER_CHARS:
+        return _refuse(ctx, f"The answer is longer than {MAX_DONATED_ANSWER_CHARS} characters.")
+    if not outgoing(args.model).strip():
+        return _refuse(ctx, "The model name is blank.")
+    title = safe_title(title_for(question))
+    try:
+        question_body = render_question(question, expires_days=ctx.cfg.expiry_days, donated=True)
+        answer_body = render_answer(answer, outgoing(args.model), [outgoing(s) for s in args.source], donated=True)
+    except PostError:
+        return _refuse(ctx, "The donation has too many backticks in a row to be posted.")
+    found = find_secrets("\n".join([title, question_body, answer_body]))
+    if found and not args.allow_flagged:
+        return _refuse_secret(ctx, found)
+
+    login = ctx.gh.viewer()
+    status = _ask_to_post(
+        ctx, login, read_members(ctx.gh), title, [question_body, answer_body],
+        "You are not on the members list, so this donation will not be counted.",
+    )
+    if status is not None:
+        return status
+    number = ctx.gh.create_question(title, question_body)
+    # Said at once: after a Ctrl-C or a crash the member must still know that the issue exists.
+    print(f"Question posted as #{number}. Posting the answer...", file=ctx.stdout, flush=True)
+    try:
+        ctx.gh.create_comment(number, answer_body)
+    except GitHubError:
+        try:
+            if not _has_donation(ctx, number, login, answer_body):
+                ctx.gh.create_comment(number, answer_body)
+        except GitHubError as e:
+            return _refuse(
+                ctx,
+                f"The question was posted as #{number} but the answer was not: {one_line(e)}."
+                " Close that issue on GitHub and run donate again.",
+            )
+    print(f"Posted question {number}.", file=ctx.stdout)
+    return 0
+
+
+def _rate(pair: tuple[int, int]) -> str:
+    n, d = pair
+    return f"{n}/{d}" if d else "n/a"
+
+
+def _stats(ctx: Context, args: argparse.Namespace) -> int:
+    sync(ctx.gh, ctx.store)
+    s = compute_stats(ctx.store, ctx.cfg.asks_log, ctx.store.members(), ctx.now)
+    judged, answered = s.judged_of_answered
+    median = "n/a" if s.median_minutes is None else math.floor(s.median_minutes + 0.5)  # half up; never negative
+    weeks = [(date.fromisoformat(first) + timedelta(days=7), q, a) for first, q, a in s.weekly]
+    lines = [
+        f"Your searches where you chose an existing answer: {_rate(s.your_hits)} (this machine only)",
+        "Your searches that matched an existing question, answered or not:"
+        f" {_rate(s.your_matches)} (this machine only)",
+        f"posted {s.posted}, declined {s.declined}, failed {s.failed}",
+        "Board figures are a snapshot of the posts that exist now.",
+        f"Pool questions with a working answer: {_rate(s.questions_worked)}",
+        f"judged {judged} of {answered} answered pool questions",
+        f"Pool answers marked worked (of pool answers someone judged): {_rate(s.pool_answers_worked)}",
+        f"Donated answers marked worked (of donated answers someone judged): {_rate(s.donated_answers_worked)}",
+        "Model votes agreeing with people (questions where someone marked an answer as working"
+        f" and the models had one favourite): {_rate(s.agreement)}",
+        f"Median minutes to first answer: {median}",
+        f"unanswered pool questions: {s.unanswered_pool}",
+        f"Volunteers in the last 7 days: {s.volunteers_7d}",
+        f"Donors: {s.donors}",
+        f"Donated questions: {s.donated_questions}",
+        *(f"7 days to {last}: pool questions posted {q}, distinct askers {a}" for last, q, a in weeks),
+        "Credit:" if s.credit else "Credit: none",
+        *(f"  {login}: {count}" for login, count in s.credit.items()),
+        f"Asks log: {ctx.cfg.asks_log}",
+    ]
+    print(clean_for_terminal("\n".join(lines)), file=ctx.stdout)
+    return 0
+
+
+def _serve(ctx: Context, args: argparse.Namespace) -> int:
+    viewer = ctx.gh.viewer()
+    if viewer not in read_members(ctx.gh):
+        return _refuse(ctx, "You are not on the members list, so your answers would not count.")
+    # A broken set-up shows now, not as a line in every cycle: both models are tried once.
+    embed("ainet", ctx.cfg, ctx.post)
+    generate("Reply with the single word: ok", ctx.cfg, ctx.post)
+    if args.once:
+        actions = serve_once(ctx.gh, ctx.store, ctx.cfg, ctx.post, ctx.now, ServeState())
+        print_actions(actions, ctx.now, ctx.stdout)
+        if not actions:
+            print("nothing to do", file=ctx.stdout)
+        return 0
+    print(
+        "serve posts your model's answers and votes without asking. Stop it with Ctrl-C.",
+        file=ctx.stdout, flush=True,
+    )
+    try:
+        serve_loop(ctx.gh, ctx.store, ctx.cfg, ctx.post, clock=_utc_now, sleep=time.sleep, out=ctx.stdout)
+    except KeyboardInterrupt:
+        print("stopped", file=ctx.stdout)
+    return 0
+
+
+_ALLOW_FLAGGED = ("--allow-flagged", {"action": "store_true", "help": "continue although it looks like a secret"})
+
+# name: (function, help, [(argument, add_argument keywords)])
+COMMANDS = {
+    "ask": (
+        _ask,
+        "look for an answer, then offer to post the question",
+        [_ALLOW_FLAGGED, ("text", {})],
+    ),
+    "donate": (
+        _donate,
+        "publish a question of yours and the answer you got",
+        [
+            _ALLOW_FLAGGED,
+            ("--question-file", {"required": True, "help": "UTF-8 file holding the question"}),
+            ("--answer-file", {"required": True, "help": "UTF-8 file holding the answer"}),
+            ("--model", {"required": True, "help": "the model that wrote the answer"}),
+            ("--source", {"action": "append", "default": [], "help": "a source for the answer; may be repeated"}),
+        ],
+    ),
+    "serve": (
+        _serve,
+        "answer other members' questions with your local model and vote, posting without asking",
+        [("--once", {
+            "action": "store_true",
+            "help": "run one cycle, to try it; not for scheduling, as a new run forgets which questions the last one"
+            " failed on and how much it did for each asker",
+        })],
+    ),
+    "sync": (_sync, "refresh your copy of the board", []),
+    "stats": (_stats, "show the trial's counters", []),
+    "check": (_check, "show a question and its answers", [("number", {"type": int})]),
+    "verdict": (
+        _verdict,
+        "say whether an answer worked",
+        [("answer_id", {"type": int}), ("verdict", {"choices": ["worked", "didnt"]})],
+    ),
+}
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="ainet", description="Ask and answer questions on a shared GitHub board.")
+    commands = parser.add_subparsers(metavar="command", required=True)
+    for name, (run, summary, arguments) in COMMANDS.items():
+        command = commands.add_parser(name, help=summary, description=summary)
+        for argument, options in arguments:
+            command.add_argument(argument, **options)
+        command.set_defaults(run=run)
+    return parser
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def main(
+    argv: list[str] | None = None, *, gh=None, store=None, cfg=None, post=None,
+    stdin=None, stdout=None, stderr=None, now=None,
+) -> int:
+    args = _parser().parse_args(argv)
+    stderr = sys.stderr if stderr is None else stderr
+    try:
+        if cfg is None:
+            path = os.environ.get("AINET_CONFIG")
+            cfg = load_config(Path(path) if path else None)
+        ctx = Context(
+            gh=GitHub(cfg.repo) if gh is None else gh,
+            store=Store(cfg.db_path) if store is None else store,
+            cfg=cfg,
+            post=default_post if post is None else post,
+            stdin=sys.stdin if stdin is None else stdin,
+            stdout=sys.stdout if stdout is None else stdout,
+            stderr=stderr,
+            now=_utc_now() if now is None else now,
+        )
+        return args.run(ctx, args)
+    except (GitHubError, ModelUnavailable, ConfigError, sqlite3.Error) as e:
+        print("ainet: " + one_line(e), file=stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=stderr)  # the newline ends the line the terminal's ^C is on
+        return 130

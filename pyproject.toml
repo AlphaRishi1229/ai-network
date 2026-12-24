@@ -1,0 +1,16 @@
+[project]
+name = "ainet"
+version = "0.1.0"
+description = "Ask a shared GitHub board, answer with a local model, read the answers."
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+ainet = "ainet.cli:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
