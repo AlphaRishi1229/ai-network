@@ -148,7 +148,9 @@ def _votable(
     waited_since = datetime.fromisoformat(now) - timedelta(hours=cfg.vote_wait_hours)
     votable = []
     for q in store.questions():
-        if q.number in state.vote_retry_after or q.donated or store.is_expired(q, now):
+        if q.number in state.vote_retry_after or q.donated or not q.text.strip() or store.is_expired(q, now):
+            continue
+        if cfg.serve_only and q.author not in cfg.serve_only:
             continue
         answers = store.answers(q.number)
         if len(answers) < cfg.max_answers and datetime.fromisoformat(q.created_at) > waited_since:
