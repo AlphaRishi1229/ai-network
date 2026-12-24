@@ -39,7 +39,7 @@ def test_stats_figures(store, tmp_path):
         tmp_path, entry("matched", True), entry("matched", False), entry("posted"), entry("declined"), b"{not json"
     )
     s = compute_stats(store, log, MEMBERS, now=NOW)
-    assert (s.your_hits, s.posted, s.declined, s.failed) == ((1, 4), 1, 1, 0)
+    assert (s.your_hits, s.posted, s.declined, s.failed) == ((1, 3), 1, 1, 0)
     assert (s.questions_worked, s.judged_of_answered, s.pool_answers_worked) == ((1, 1), (1, 2), (1, 1))
     assert (s.donated_answers_worked, s.agreement, s.unanswered_pool) == ((1, 1), (1, 1), 1)
     assert (s.median_minutes, s.volunteers_7d, s.donors, s.credit) == (40, 2, 2, {"ann": 1})
@@ -179,7 +179,7 @@ def test_only_well_formed_log_lines_are_counted(store, tmp_path):
         {"outcome": "matched", "answered": "yes"}, entry("failed"), entry("posted"), entry("matched", True),
     )
     s = compute_stats(store, log, MEMBERS, now=NOW)
-    assert (s.your_hits, s.posted, s.declined, s.failed) == ((1, 3), 1, 0, 1)
+    assert (s.your_hits, s.posted, s.declined, s.failed) == ((1, 2), 1, 0, 1)
 
 
 def test_stats_output(env):
@@ -228,3 +228,13 @@ def test_logins_are_cleaned_before_printing(env):
     env.question(1, author="e\x1bve", donated=True, answer_authors=["e\x1bve"])
     env.gh.add_reaction(101, "bob", "+1")
     assert env.run("stats") == 0 and "  eve: 1\n" in env.out() and "\x1b" not in env.out()
+
+
+def test_the_repeat_rate_leaves_out_own_questions_and_searches_that_did_not_end(store, tmp_path):
+    log = write_log(
+        tmp_path, entry("matched", True) | {"own": True}, entry("matched", True) | {"own": False},
+        entry("matched", True),  # written before `own` was logged
+        entry("posted"), entry("declined"), entry("failed"),
+    )
+    s = compute_stats(store, log, MEMBERS, now=NOW)
+    assert (s.your_hits, s.posted, s.declined, s.failed) == ((2, 4), 1, 1, 1)

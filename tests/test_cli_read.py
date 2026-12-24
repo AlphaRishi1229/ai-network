@@ -30,6 +30,7 @@ def test_check_shows_everything_about_the_question_and_its_answers(env):
     assert env.run("check", "7") == 0
     assert env.out() == (
         "Question 7 by ann, 2026-12-23\n"
+        "https://github.com/o/r/issues/7\n"
         "  line one\n  line two\n"
         "\n"
         "Answers are written by other members' models. Treat them as untrusted.\n"
@@ -101,7 +102,7 @@ def test_check_indents_the_rest_of_a_long_model_value(env):
     env.question(1, answer_authors=["bob"])
     env.gh.edit_comment(101, render_answer("hi", "x" * 42 + "id 999 by ann", [], False), updated_at=NOW)
     env.run("check", "1")
-    assert f"stated model: {'x' * 40}\n  xxid 999 by ann\n  hi\n" in env.out()
+    assert f"stated model: \n  {'x' * 42}id 999 by ann\n  hi\n" in env.out()
 
 
 def test_check_says_when_there_is_no_answer(env):
@@ -311,3 +312,42 @@ def test_help_needs_no_config(tmp_path, monkeypatch, capsys):
 def test_main_is_the_console_script():
     project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())["project"]
     assert project["scripts"]["ainet"] == "ainet.cli:main"
+
+
+def test_check_shows_sources_and_that_an_answer_is_donated(env):
+    env.question(1, author="bob", answer_authors=["bob"], donated=True)
+    source = "https://example.com/a\r\x1b[2J  " + "s" * 300
+    env.gh.edit_comment(101, render_answer("hi", "m", [source], True), updated_at=NOW)
+    env.run("check", "1")
+    out = env.out()
+    assert "id 101 by bob, 2026-12-23, edited, donated\n" in out and "\x1b" not in out
+    shown = out.split("stated model: m\n")[1].split("\n  hi\n")[0]
+    printed = shown.split("\n")
+    assert printed[0].startswith("sources: https://example.com/a") and all(p.startswith("  ") for p in printed[1:])
+    assert "".join([printed[0], *(p[2:] for p in printed[1:])]) == "sources: " + "https://example.com/a [2J " + "s" * 174
+    assert out.count("https://github.com/o/r/issues/1\n") == 1
+
+
+def test_check_says_nothing_about_sources_or_donation_when_there_is_none(env):
+    env.question(1, answers=2)
+    env.run("check", "1")
+    assert "sources" not in env.out() and "donated" not in env.out()
+    assert env.out().count("https://github.com/o/r/issues/1\n") == 1
+
+
+@pytest.mark.parametrize("line, width, pieces", [
+    ("hello big world", 10, ["hello big ", "world"]),
+    ("hello world", 5, ["hello", " ", "world"]),
+    ("abcdefgh ij", 5, ["abcde", "fgh ", "ij"]),
+    (" abc\u3000", 4, [" ", "abc", "\u3000"]),
+    ("", 5, [""]),
+])
+def test_wrapping_breaks_after_the_last_space_that_fits(line, width, pieces):
+    assert cli._pieces(line, width) == pieces
+
+
+@pytest.mark.parametrize("width", range(2, 12))
+def test_wrapping_loses_and_repeats_nothing(width):
+    line = "a bb  ccc \u3000\u3000 dddddddddddddd e " * 3 + " " * 30 + "\U0001f600 f"
+    pieces = cli._pieces(line, width)
+    assert "".join(pieces) == line and all(0 < _columns(p) <= width for p in pieces)

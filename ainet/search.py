@@ -20,10 +20,10 @@ def cosine(a: list[float], b: list[float]) -> float:
 
 
 def nearest(
-    vec: list[float], store: Store, cfg: Config, now: str, k: int = 3,
+    vec: list[float], store: Store, cfg: Config, now: str, k: int | None = 3,
     exclude: int | None = None, min_similarity: float | None = None,
 ) -> list[tuple[int, float]]:
-    """(question number, similarity) of the closest unexpired questions, most similar first."""
+    """(question number, similarity) of the `k` closest unexpired questions (None: all), most similar first."""
     minimum = cfg.match_threshold if min_similarity is None else min_similarity
     vectors = store.embeddings(cfg.embed_model)
     scored = [

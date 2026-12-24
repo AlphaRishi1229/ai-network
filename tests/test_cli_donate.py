@@ -2,7 +2,7 @@ import dataclasses
 
 import pytest
 
-from ainet.format import parse_post, title_for
+from ainet.format import parse_post, render_answer, title_for
 from ainet.gh import GitHubError
 from ainet.textsafe import safe_title
 
@@ -126,20 +126,56 @@ def test_flagged_donation_can_be_allowed(env, tmp_path):
 
 
 def test_donate_reports_an_orphan_question(env, tmp_path):
-    env.gh.fail_on("create_comment"); env.stdin("y\n")
+    env.gh.fail_on("create_comment", times=2); env.stdin("y\n")
     assert env.run("donate", *files(tmp_path), "--model", "x") == 1 and "was posted as #" in env.out() + env.err()
     number = max(env.gh.issues)
-    assert env.err() == f"The question was posted as #{number} but the answer was not: boom\n"
+    assert env.err() == (
+        f"The question was posted as #{number} but the answer was not: boom."
+        " Add the answer as a comment on that issue, or delete the issue.\n"
+    )
     assert "Posted question" not in env.out()
 
 
 def test_the_orphan_error_is_one_clean_line(env, tmp_path):
-    env.gh.fail_on("create_comment", GitHubError("no\x1b[2J\nway")); env.stdin("y\n")
+    env.gh.fail_on("create_comment", GitHubError("no\x1b[2J\nway"), times=2); env.stdin("y\n")
     env.run("donate", *files(tmp_path), "--model", "x")
-    assert env.err().endswith("the answer was not: no[2J way\n") and env.err().count("\n") == 1
+    assert "the answer was not: no[2J way." in env.err() and env.err().count("\n") == 1
 
 
 def test_non_member_donor_is_warned(env, tmp_path):
     env.gh.members = {"ann"}; env.stdin("\n"); env.run("donate", *files(tmp_path), "--model", "x")
     assert "You are not on the members list, so this donation will not be counted." in env.out()
     assert env.out().index("will not be counted") < env.out().index("Post? [y/N]")
+
+
+def test_a_comment_that_failed_once_is_tried_again(env, tmp_path):
+    env.gh.fail_on("create_comment"); env.stdin("y\n")
+    assert env.run("donate", *files(tmp_path), "--model", "x") == 0
+    assert len(env.gh.posted_comments) == 1 and env.err() == "" and "Posted question" in env.out()
+
+
+def test_a_comment_that_arrived_despite_the_error_is_not_posted_twice(env, tmp_path):
+    real = env.gh.create_comment
+
+    def arrives_then_fails(number, body):
+        real(number, body)
+        raise GitHubError("timed out")
+
+    env.gh.create_comment = arrives_then_fails
+    env.stdin("y\n")
+    assert env.run("donate", *files(tmp_path), "--model", "x") == 0
+    assert len(env.gh.posted_comments) == 1 and env.err() == "" and "Posted question" in env.out()
+
+
+@pytest.mark.parametrize("login, donated", [("ann", True), ("me", False)])
+def test_someone_elses_or_an_undonated_answer_does_not_count_as_the_donation(env, tmp_path, login, donated):
+    env.gh.fail_on("create_comment")
+    env.gh.on_list_comments(1, lambda: env.gh.add_comment(1, 50, login, render_answer("z", "m", [], donated)))
+    env.stdin("y\n")
+    assert env.run("donate", *files(tmp_path), "--model", "x") == 0 and len(env.gh.posted_comments) == 1
+
+
+def test_a_failed_reread_after_a_failed_comment_is_explained(env, tmp_path):
+    env.gh.fail_on("create_comment"); env.gh.fail_on("list_comments", GitHubError("down")); env.stdin("y\n")
+    assert env.run("donate", *files(tmp_path), "--model", "x") == 1
+    assert "the answer was not: down." in env.err() and env.gh.posted_comments == []

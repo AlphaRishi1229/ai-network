@@ -108,6 +108,7 @@ def server_error():
 
 
 NOT_SEARCHED = "1 question(s) on the board could not be indexed and were not searched."
+STOPPED_EARLY = "Indexing stopped early because the model server was slow; some questions were not searched."
 
 
 @pytest.mark.parametrize("bad, match", [(4, 1), (1, 2)])
@@ -133,7 +134,8 @@ def test_a_timeout_while_indexing_stops_indexing_but_not_the_search(env):
         env.question(n)
     failing_on(env, "question 2", TimeoutError())
     env.stdin("1")
-    assert env.run("ask", "anything") == 0 and NOT_SEARCHED in env.out() and "1: similarity" in env.out()
+    assert env.run("ask", "anything") == 0 and STOPPED_EARLY in env.out() and "1: similarity" in env.out()
+    assert "could not be indexed" not in env.out()
     assert list(env.store.embeddings(env.cfg.embed_model)) == [1]
 
 
@@ -244,7 +246,7 @@ def test_the_question_is_embedded_once(env):
 def test_the_log_gets_one_complete_line_per_ask_in_a_new_folder(env, tmp_path):
     env.cfg = dataclasses.replace(env.cfg, asks_log=tmp_path / "new" / "deeper" / "asks.jsonl")
     env.stdin("\n"); env.run("ask", "one"); env.stdin("\n"); env.run("ask", "two")
-    line = {"ts": NOW, "outcome": "declined", "question": None, "answered": None, "top_similarity": None}
+    line = {"ts": NOW, "outcome": "declined", "question": None, "answered": None, "own": None, "top_similarity": None}
     assert env.asks() == [line, line]
 
 
@@ -309,3 +311,86 @@ def test_confirm_works_when_the_input_cannot_be_flushed(tmp_path):
         stdin = Stdin("y\n", True)
         stdin.fileno = file.fileno
         assert confirm("Post?", stdin, Stdin("", True)) is True
+
+
+@pytest.mark.parametrize("command", ["ask", "donate"])
+@pytest.mark.parametrize("typed", ["n", "", "Y"])
+def test_a_declined_post_says_so(env, tmp_path, command, typed):
+    (tmp_path / "f").write_text("text")
+    argv = ["ask", "new question"] if command == "ask" else [
+        "donate", "--question-file", str(tmp_path / "f"), "--answer-file", str(tmp_path / "f"), "--model", "x"]
+    env.stdin(typed)
+    assert env.run(*argv) == 0 and env.gh.created == [] and env.out().endswith("Not posted.\n")
+
+
+def test_a_refusal_without_a_terminal_does_not_also_say_not_posted(env):
+    env.stdin("y", tty=False)
+    env.run("ask", "new question")
+    assert "Not posted." not in env.out()
+
+
+@pytest.mark.parametrize("author, own", [("ann", False), ("me", True)])
+def test_the_log_says_whether_the_chosen_question_was_your_own(env, author, own):
+    env.library_entry("same", "x", number=7, author=author, answer_author="bob")
+    env.stdin("7")
+    env.run("ask", "same")
+    assert env.asks()[-1]["own"] is own
+
+
+def test_own_is_null_unless_matched(env):
+    env.stdin("y")
+    env.run("ask", "new question")
+    assert env.asks()[-1]["outcome"] == "posted" and env.asks()[-1]["own"] is None
+
+
+def test_a_donated_question_with_no_answer_is_not_offered(env):
+    env.question(1, text="same", donated=True, answer_authors=[])
+    for number in (2, 3, 4):
+        env.question(number, text="same")
+    env.post.set_all_vectors_equal()
+    env.stdin("n")
+    env.run("ask", "new question")
+    out = env.out()
+    assert "1: similarity" not in out and out.count("similarity") == 3 and "4: similarity" in out
+
+
+def test_an_unanswerable_donation_is_not_the_nearest_question_either(env):
+    env.question(1, donated=True, answer_authors=[])
+    env.stdin("n")
+    env.run("ask", "question 1")
+    assert env.asks()[-1]["top_similarity"] is None
+
+
+def test_a_donated_question_with_an_answer_is_offered(env):
+    env.question(1, donated=True, answer_authors=["ann"])
+    env.stdin("1")
+    env.run("ask", "question 1")
+    assert env.asks()[-1]["question"] == 1
+
+
+def test_a_question_that_vanishes_while_the_prompt_waits_leads_to_the_preview(env):
+    env.question(7, text="same")
+
+    class Vanishing(Stdin):
+        def readline(self, *args):
+            line = super().readline(*args)
+            if line == "7\n":
+                env.store.delete_missing({7}, set())  # as another process's sync may
+            return line
+
+    env._stdin = Vanishing("7\ny\n", True)
+    assert env.run("ask", "same") == 0
+    assert "Question 7 is no longer on the board.\n" in env.out() and len(env.gh.created) == 1
+    assert env.asks()[-1]["outcome"] == "posted"
+
+
+@pytest.mark.parametrize("call", ["viewer", "list_questions"])
+def test_ctrl_c_is_a_clean_stop(env, call):
+    env.gh.fail_on(call, KeyboardInterrupt())
+    assert env.run("ask", "new question") == 130 and env.err() == "\nStopped.\n"
+
+
+@pytest.mark.parametrize("argv", [("serve",), ("serve", "--once"), ("sync",)])
+def test_ctrl_c_during_the_membership_check_or_a_command_is_a_clean_stop(env, argv):
+    env.gh.fail_on("get_members", KeyboardInterrupt())
+    assert env.run(*argv) == 130 and env.err() == "\nStopped.\n"

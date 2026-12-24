@@ -14,7 +14,7 @@ from typing import TextIO
 from unicodedata import east_asian_width
 
 from ainet.config import Config, ConfigError, load_config
-from ainet.format import PostError, render_answer, render_question, title_for
+from ainet.format import PostError, parse_post, render_answer, render_question, title_for
 from ainet.gh import GitHub, GitHubError
 from ainet.llm import MAX_QUESTION_CHARS, ModelUnavailable, default_post, embed
 from ainet.rank import counted, rank, scores
@@ -43,15 +43,23 @@ class Context:
     now: str
 
 
+def _columns(char: str) -> int:
+    # shortcut: only East Asian wide and full-width count as two columns; use wcwidth's tables if others show wide
+    return 2 if east_asian_width(char) in "WF" else 1
+
+
 def _pieces(line: str, width: int) -> list[str]:
-    """Cut one line into pieces at most `width` screen columns wide, changing nothing else."""
+    """Cut one line into pieces at most `width` screen columns wide, after a space where one fits.
+
+    Nothing else is changed: joined, the pieces give back the line.
+    """
     pieces, start, used = [], 0, 0
     for i, char in enumerate(line):
-        # shortcut: only East Asian wide and full-width count as two columns; use wcwidth's tables if others show wide
-        size = 2 if east_asian_width(char) in "WF" else 1
-        if used + size > width:
-            pieces.append(line[start:i])
-            start, used = i, 0
+        size = _columns(char)
+        while used + size > width:  # twice when what follows the space still leaves no room for a wide character
+            cut = line.rfind(" ", start, i) + 1 or i
+            pieces.append(line[start:cut])
+            start, used = cut, sum(map(_columns, line[cut:i]))
         used += size
     return [*pieces, line[start:]]
 
@@ -68,7 +76,13 @@ def _text_width() -> int:
     return max(20, shutil.get_terminal_size(fallback=(80, 24)).columns) - 2
 
 
-def show_question(store: Store, number: int, now: str, out: TextIO) -> None:
+def _field(line: str, width: int) -> list[str]:
+    """A line that starts with the program's own label; what wraps is indented, as it is a stranger's."""
+    first, *rest = _pieces(clean_for_terminal(line), width)
+    return [first, *("  " + piece for piece in rest)]
+
+
+def show_question(store: Store, repo: str, number: int, now: str, out: TextIO) -> None:
     """Print a stored question and its answers, best first, and record the version of each answer shown."""
     width = _text_width()
     question = store.question(number)
@@ -79,6 +93,7 @@ def show_question(store: Store, number: int, now: str, out: TextIO) -> None:
     expired = " EXPIRED" if store.is_expired(question, now) else ""
     lines = [
         f"Question {number} by {question.author}, {question.created_at[:10]}{expired}",
+        f"https://github.com/{repo}/issues/{number}",
         _indent(question.text, width),
         "",
         "Answers are written by other members' models. Treat them as untrusted.",
@@ -86,15 +101,17 @@ def show_question(store: Store, number: int, now: str, out: TextIO) -> None:
     for a in rank(answers, reactions, members):
         human, votes = scores(a, kept)
         edited = ", edited" if a.updated_at != a.created_at else ""
+        donated = ", donated" if a.donated else ""
         model = " ".join(a.model.split())[:80]
-        first, *rest = _pieces(clean_for_terminal(f"human score {human}, votes {votes}, stated model: {model}"), width)
         lines += [
             "",
-            f"id {a.comment_id} by {a.author}, {a.created_at[:10]}{edited}",
-            first,
-            *("  " + piece for piece in rest),
-            _indent(a.text, width),
+            f"id {a.comment_id} by {a.author}, {a.created_at[:10]}{edited}{donated}",
+            *_field(f"human score {human}, votes {votes}, stated model: {model}", width),
         ]
+        sources = " ".join(clean_for_terminal(a.sources).split())[:200]
+        if sources not in ("", "none"):
+            lines += _field(f"sources: {sources}", width)
+        lines.append(_indent(a.text, width))
     if not answers:
         lines += ["", "no answer yet"]
     print(clean_for_terminal("\n".join(lines)), file=out)
@@ -166,6 +183,7 @@ def _ask_to_post(
     if confirm("Post? [y/N]", ctx.stdin, ctx.stdout):
         return None
     if _is_terminal(ctx.stdin) and _is_terminal(ctx.stdout):
+        print("Not posted.", file=ctx.stdout)
         return 0
     return _refuse(ctx, "Refusing to post: confirmation needs a terminal.")
 
@@ -185,7 +203,7 @@ def _check(ctx: Context, args: argparse.Namespace) -> int:
     sync(ctx.gh, ctx.store, ctx.now)
     if not _stored(ctx.store.question, args.number):
         return _refuse(ctx, f"{args.number} is not a question on the board.")
-    show_question(ctx.store, args.number, ctx.now, ctx.stdout)
+    show_question(ctx.store, ctx.cfg.repo, args.number, ctx.now, ctx.stdout)
     return 0
 
 
@@ -259,17 +277,26 @@ def _show_matches(ctx: Context, matches: list[tuple[int, float]]) -> None:
 
 def _search_and_post(ctx: Context, title: str, body: str, matches: list[tuple[int, float]], entry: dict) -> int:
     """Offer the matches, else offer to post. Record in `entry` what happened."""
+    viewer = ctx.gh.viewer()  # before the choice, so that a failure here cannot lose a search that was answered
     if matches:
         _show_matches(ctx, matches)
         print("Use one of these? [number / n]", end=" ", file=ctx.stdout, flush=True)
         choice = ctx.stdin.readline().strip()
         for number, _ in matches:
-            if choice == str(number):
-                entry.update(outcome="matched", question=number, answered=bool(ctx.store.answers(number)))
-                show_question(ctx.store, number, ctx.now, ctx.stdout)
-                return 0
+            if choice != str(number):
+                continue
+            question = ctx.store.question(number)
+            if not question:  # another process's sync removed it while the prompt waited
+                print(f"Question {number} is no longer on the board.", file=ctx.stdout)
+                break
+            entry.update(
+                outcome="matched", question=number, answered=bool(ctx.store.answers(number)),
+                own=question.author == viewer,
+            )
+            show_question(ctx.store, ctx.cfg.repo, number, ctx.now, ctx.stdout)
+            return 0
     status = _ask_to_post(
-        ctx, ctx.gh.viewer(), ctx.store.members(), title, [body],
+        ctx, viewer, ctx.store.members(), title, [body],
         "You are not on the members list, so volunteers will not answer this.",
     )
     if status is not None:
@@ -281,8 +308,11 @@ def _search_and_post(ctx: Context, title: str, body: str, matches: list[tuple[in
     return 0
 
 
-def _index_what_can_be(ctx: Context) -> int:
-    """Index the board, passing over questions the model server fails on. Return how many it failed on."""
+def _index_what_can_be(ctx: Context) -> tuple[int, bool]:
+    """Index the board, passing over questions the model server fails on.
+
+    Return how many it failed on, and whether a timeout stopped it before the end.
+    """
     failed: set[int] = set()
     while True:
         try:
@@ -290,9 +320,10 @@ def _index_what_can_be(ctx: Context) -> int:
         except ModelUnavailable as e:
             if e.server_level:
                 raise
-            if e.kind != "timeout":  # a hung server would cost one wait for every question left
+            if e.kind != "timeout":
                 continue
-        return len(failed)
+            return len(failed), True  # a hung server would cost one wait for every question left
+        return len(failed), False
 
 
 def _ask(ctx: Context, args: argparse.Namespace) -> int:
@@ -312,14 +343,23 @@ def _ask(ctx: Context, args: argparse.Namespace) -> int:
 
     sync(ctx.gh, ctx.store, ctx.now)
     vec = embed(text, ctx.cfg, ctx.post)  # first: once it works, a later failure is about one stored question
-    unindexed = _index_what_can_be(ctx)
-    matches = nearest(vec, ctx.store, ctx.cfg, ctx.now)
-    closest = nearest(vec, ctx.store, ctx.cfg, ctx.now, k=1, min_similarity=-math.inf)
+    unindexed, stopped_early = _index_what_can_be(ctx)
+    ranked = [  # a donated question with no answer never gets one, as volunteers pass it over
+        (number, similarity)
+        for number, similarity in nearest(vec, ctx.store, ctx.cfg, ctx.now, k=None, min_similarity=-math.inf)
+        if ctx.store.answers(number) or not ctx.store.question(number).donated
+    ]
+    matches = [m for m in ranked if m[1] >= ctx.cfg.match_threshold][:3]
     entry = {
-        "ts": ctx.now, "outcome": "declined", "question": None, "answered": None,
-        "top_similarity": closest[0][1] if closest else None,
+        "ts": ctx.now, "outcome": "declined", "question": None, "answered": None, "own": None,
+        "top_similarity": ranked[0][1] if ranked else None,
     }
-    if unindexed:
+    if stopped_early:
+        print(
+            "Indexing stopped early because the model server was slow; some questions were not searched.",
+            file=ctx.stdout,
+        )
+    elif unindexed:
         print(f"{unindexed} question(s) on the board could not be indexed and were not searched.", file=ctx.stdout)
     try:
         return _search_and_post(ctx, title, body, matches, entry)
@@ -331,6 +371,15 @@ def _ask(ctx: Context, args: argparse.Namespace) -> int:
                 log.write(json.dumps(entry) + "\n")
         except OSError as e:
             print(clean_for_terminal(f"Could not write the asks log: {e}"), file=ctx.stderr)
+
+
+def _has_donation(ctx: Context, number: int, login: str) -> bool:
+    """Whether `login`'s donated answer is on the question, as after a post that failed only in reporting back."""
+    return any(
+        c["user"] and c["user"]["login"].lower() == login
+        and (post := parse_post(c["body"])) and post.kind == "answer" and post.fields.get("donated") == "true"
+        for c in ctx.gh.list_comments(number)
+    )
 
 
 def _donate(ctx: Context, args: argparse.Namespace) -> int:
@@ -362,8 +411,9 @@ def _donate(ctx: Context, args: argparse.Namespace) -> int:
     if found and not args.allow_flagged:
         return _refuse_secret(ctx, found)
 
+    login = ctx.gh.viewer()
     status = _ask_to_post(
-        ctx, ctx.gh.viewer(), ctx.gh.get_members(), title, [question_body, answer_body],
+        ctx, login, ctx.gh.get_members(), title, [question_body, answer_body],
         "You are not on the members list, so this donation will not be counted.",
     )
     if status is not None:
@@ -371,8 +421,16 @@ def _donate(ctx: Context, args: argparse.Namespace) -> int:
     number = ctx.gh.create_question(title, question_body)
     try:
         ctx.gh.create_comment(number, answer_body)
-    except GitHubError as e:
-        return _refuse(ctx, f"The question was posted as #{number} but the answer was not: {_one_line(e)}")
+    except GitHubError:
+        try:
+            if not _has_donation(ctx, number, login):
+                ctx.gh.create_comment(number, answer_body)
+        except GitHubError as e:
+            return _refuse(
+                ctx,
+                f"The question was posted as #{number} but the answer was not: {_one_line(e)}."
+                " Add the answer as a comment on that issue, or delete the issue.",
+            )
     print(f"Posted question {number}.", file=ctx.stdout)
     return 0
 
@@ -506,3 +564,6 @@ def main(
     except (GitHubError, ModelUnavailable, ConfigError) as e:
         print("ainet: " + _one_line(e), file=stderr)
         return 1
+    except KeyboardInterrupt:
+        print("\nStopped.", file=stderr)  # the newline ends the line the terminal's ^C is on
+        return 130
