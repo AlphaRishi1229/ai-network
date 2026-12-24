@@ -18,6 +18,7 @@ _MINIMUMS = {
 
 
 DEFAULT_REPO = "AlphaRishi1229/ai-network"  # what `ainet setup` writes unless AINET_REPO says otherwise
+DEFAULT_EMBED_MODEL = "embeddinggemma"  # the match threshold was set with this model
 
 
 class ConfigError(Exception):
