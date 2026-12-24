@@ -7,8 +7,6 @@ from ainet.config import Config
 from ainet.llm import MAX_QUESTION_CHARS, ModelUnavailable, default_post, embed
 from ainet.store import Store
 
-PROBE_TEXT = "ainet probe"  # fixed, so no member has a say in whether it can be embedded
-
 
 def text_hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
@@ -39,11 +37,10 @@ def nearest(
 def index_missing(store: Store, cfg: Config, post=default_post, failed: set[int] | None = None) -> int:
     """Embed the questions that are new or edited since they were last embedded. Return how many.
 
-    A question the server cannot embed is passed over and added to `failed`; those in `failed` are not tried.
-    A server that cannot embed the probe text either is broken, and its ModelUnavailable is raised.
+    Those in `failed` are not tried. A question the server returns no vector for loses its old one and is added to
+    `failed`, and a timeout is then raised. A server that is unreachable or lacks the model is raised at once.
     """
     count = 0
-    server_works = False
     for q in store.questions():
         digest = text_hash(q.text)
         # Ollama returns no vector for an empty input.
@@ -53,15 +50,14 @@ def index_missing(store: Store, cfg: Config, post=default_post, failed: set[int]
         try:
             vec = embed(q.text[:MAX_QUESTION_CHARS], cfg, post)
         except ModelUnavailable as e:
-            if not e.per_input:
+            if e.kind in ("unreachable", "missing-model"):
                 raise
-            if not server_works:
-                embed(PROBE_TEXT, cfg, post)
-                server_works = True
+            store.delete_embedding(q.number, cfg.embed_model)
             if failed is not None:
                 failed.add(q.number)
+            if e.kind == "timeout":
+                raise
             continue
-        server_works = True
         store.set_embedding(q.number, cfg.embed_model, digest, vec)
         count += 1
     return count

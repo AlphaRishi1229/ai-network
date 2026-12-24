@@ -1,5 +1,7 @@
 """The `env` helpers that later command tasks rely on."""
 
+import pytest
+
 from ainet.format import parse_post
 from ainet.sync import sync
 from conftest import NOW, FakePost
@@ -70,5 +72,19 @@ def test_env_args_are_for_serve_once_and_keep_their_state(env):
     args = env.args
     assert set(args) == {"gh", "store", "cfg", "post", "now", "state"}
     assert args["gh"] is env.gh and args["now"] == NOW
-    args["state"].skip.add(1)
-    assert env.args["state"].skip == {1} and env.args["state"].skip_votes == set()
+    args["state"].retry_after[1] = NOW
+    assert env.args["state"].retry_after == {1: NOW} and env.args["state"].vote_retry_after == {}
+
+
+def test_fake_post_fails_every_generate_until_told_to_stop(fake_post):
+    fake_post.fail_every_generate(TimeoutError())
+    for _ in range(2):
+        with pytest.raises(TimeoutError):
+            fake_post("u/api/generate", {"prompt": "p"}, 1)
+    assert fake_post("u/api/embed", {"input": "x"}, 1) and fake_post.prompts == ["p", "p"]
+
+
+def test_fake_post_stop_failing_lets_generate_reply_again(fake_post):
+    fake_post.fail_every_generate(TimeoutError())
+    fake_post.stop_failing()
+    assert fake_post("u/api/generate", {"prompt": "p"}, 1) == {"response": "model answer"}

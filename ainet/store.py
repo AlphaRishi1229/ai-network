@@ -118,6 +118,10 @@ class Store:
                 "INSERT OR REPLACE INTO embeddings VALUES (?,?,?,?)", (number, model, text_hash, json.dumps(vec))
             )
 
+    def delete_embedding(self, number: int, model: str) -> None:
+        with self.db:
+            self.db.execute("DELETE FROM embeddings WHERE question_number = ? AND model = ?", (number, model))
+
     def embeddings(self, model: str) -> dict[int, list[float]]:
         rows = self.db.execute("SELECT question_number, vec FROM embeddings WHERE model = ?", (model,))
         return {number: json.loads(vec) for number, vec in rows}

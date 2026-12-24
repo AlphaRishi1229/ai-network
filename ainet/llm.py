@@ -62,8 +62,10 @@ def _call(url: str, payload: dict, timeout: float, post) -> dict:
     except OSError as e:
         # urllib wraps a timeout while connecting in a URLError; one while reading arrives bare.
         timed_out = isinstance(e, TimeoutError) or isinstance(getattr(e, "reason", None), TimeoutError)
-        kind = "timeout" if timed_out else "unreachable"
-        raise ModelUnavailable(f"cannot reach the model server at {url}: start Ollama", kind) from e
+        if timed_out:
+            message = f"the model server at {url} did not answer within {timeout} seconds"
+            raise ModelUnavailable(message, "timeout") from e
+        raise ModelUnavailable(f"cannot reach the model server at {url}: start Ollama") from e
     except (ValueError, http.client.HTTPException) as e:  # not JSON, or cut off
         raise _unexpected(url) from e
     if not isinstance(reply, dict):

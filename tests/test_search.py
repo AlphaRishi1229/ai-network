@@ -1,5 +1,4 @@
 import hashlib
-import urllib.error
 from dataclasses import replace
 
 import pytest
@@ -93,10 +92,6 @@ def failing_for(fake_post, exc, *texts):
     return post, sent
 
 
-def server_error():
-    return urllib.error.HTTPError("u", 500, "Server Error", {}, None)
-
-
 def add_abc(store):
     for n, text in enumerate("abc", start=1):
         add_q(store, n, text=text)
@@ -111,37 +106,50 @@ def test_index_missing_keeps_what_was_embedded_before_a_failure(store, cfg, fake
     assert list(store.embeddings(cfg.embed_model)) == [1] and failed == set()
 
 
-@pytest.mark.parametrize("failed", [None, set()])
-def test_a_bad_question_after_a_good_one_needs_no_probe(store, cfg, fake_post, failed):
+@pytest.mark.parametrize("remember", [False, True])
+@pytest.mark.parametrize("kind", ["http", "malformed"])
+def test_a_question_that_cannot_be_embedded_is_passed_over_without_a_probe(store, cfg, fake_post, kind, remember):
+    failed = set() if remember else None
     add_abc(store)
-    post, sent = failing_for(fake_post, server_error(), "b")
-    assert index_missing(store, cfg, post=post, failed=failed) == 2 and sent == ["a", "b", "c"]
-    assert list(store.embeddings(cfg.embed_model)) == [1, 3] and failed in (None, {2})
+    store.set_embedding(1, cfg.embed_model, "old-hash", [1.0])
+    store.set_embedding(1, "other-model", "old-hash", [1.0])
+    post, sent = failing_for(fake_post, ModelUnavailable("x", kind=kind), "a", "b")
+    assert index_missing(store, cfg, post=post, failed=failed) == 1 and sent == ["a", "b", "c"]
+    assert list(store.embeddings(cfg.embed_model)) == [3] and failed in (None, {1, 2})
+    assert list(store.embeddings("other-model")) == [1]
 
 
-@pytest.mark.parametrize("failed", [None, set()])
-def test_a_bad_first_question_is_told_from_a_broken_server_by_one_probe(store, cfg, fake_post, failed):
+def test_a_timeout_drops_the_stale_vector_and_ends_the_run_without_a_failed_set(store, cfg, fake_post):
     add_abc(store)
-    post, sent = failing_for(fake_post, server_error(), "a", "b")
-    assert index_missing(store, cfg, post=post, failed=failed) == 1
-    assert sent == ["a", "ainet probe", "b", "c"] and failed in (None, {1, 2})
-    assert list(store.embeddings(cfg.embed_model)) == [3]
+    store.set_embedding(1, cfg.embed_model, "old-hash", [1.0])
+    post, sent = failing_for(fake_post, TimeoutError(), "a")
+    with pytest.raises(ModelUnavailable):
+        index_missing(store, cfg, post=post)
+    assert sent == ["a"] and store.embeddings(cfg.embed_model) == {}
 
 
-@pytest.mark.parametrize("probe_error", [server_error(), ConnectionRefusedError()])
-def test_when_the_probe_fails_too_the_server_is_the_problem(store, cfg, fake_post, probe_error):
+@pytest.mark.parametrize("kind", ["unreachable", "missing-model"])
+def test_a_server_that_is_gone_touches_nothing(store, cfg, fake_post, kind):
     add_abc(store)
-    sent = []
-
-    def post(url, payload, timeout):
-        sent.append(payload["input"])
-        raise probe_error if payload["input"] == "ainet probe" else server_error()
-
+    store.set_embedding(1, cfg.embed_model, "old-hash", [1.0])
+    fake_post.fail_once(ModelUnavailable("x", kind=kind))
     failed = set()
-    with pytest.raises(ModelUnavailable) as caught:
-        index_missing(store, cfg, post=post, failed=failed)
-    assert caught.value.__cause__ is probe_error
-    assert failed == set() and sent == ["a", "ainet probe"]
+    with pytest.raises(ModelUnavailable):
+        index_missing(store, cfg, post=fake_post, failed=failed)
+    assert failed == set() and store.embeddings(cfg.embed_model) == {1: [1.0]} and len(fake_post.calls) == 1
+
+
+def test_embed_failure_policy_in_index_missing(store, cfg, fake_post):
+    add_q(store, 1, text="bad"); add_q(store, 2, text="good"); store.set_embedding(1, cfg.embed_model, "old-hash", [1.0])
+    fake_post.fail_once(ModelUnavailable("x", kind="http")); failed = set()
+    assert index_missing(store, cfg, post=fake_post, failed=failed) == 1 and failed == {1}
+    assert 1 not in store.embeddings(cfg.embed_model) and len(fake_post.calls) == 2   # the stale vector is gone; no probe call
+
+
+def test_embed_timeout_cools_the_question_and_ends_the_run(store, cfg, fake_post):
+    add_q(store, 1); add_q(store, 2); fake_post.fail_once(ModelUnavailable("x", kind="timeout")); failed = set()
+    with pytest.raises(ModelUnavailable): index_missing(store, cfg, post=fake_post, failed=failed)
+    assert failed == {1} and len(fake_post.calls) == 1
 
 
 def test_index_missing_does_not_try_the_failed_ones(store, cfg, fake_post):

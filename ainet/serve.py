@@ -14,7 +14,7 @@ from ainet.store import Question, Store
 from ainet.sync import expires_days, sync
 from ainet.textsafe import clean_for_terminal, outgoing
 
-PROBE_PROMPT = "Reply with the single word: ok"  # fixed, so no member has a say in whether it works
+COOLDOWN_HOURS = 6
 
 
 @dataclass
@@ -29,32 +29,25 @@ class Action:
 class ServeState:
     """What one `serve` process remembers between cycles. Nothing on the board can change it."""
 
-    skip: set[int] = field(default_factory=set)  # questions not to try again
-    skip_votes: set[int] = field(default_factory=set)
-    strikes: dict[int, int] = field(default_factory=dict)  # by question
+    retry_after: dict[int, str] = field(default_factory=dict)  # by question, when to embed or answer it again
+    vote_retry_after: dict[int, str] = field(default_factory=dict)  # the same for voting
     spent: dict[str, list[str]] = field(default_factory=dict)  # by author, when each generation was started
-    unembeddable: set[int] = field(default_factory=set)
 
 
 def _github_error(number: int, error: GitHubError) -> Action:
     return Action("error", number, clean_for_terminal(str(error)), github_error=True)
 
 
-def _set_aside(state: ServeState, known: set[int]) -> list[Action]:
-    """One report for each question that indexing has just given up on."""
-    return [Action("error", n, "could not be embedded; set aside") for n in sorted(state.unembeddable - known)]
+def _cool(state: ServeState, number: int, now: str) -> None:
+    """Leave the question alone for a while."""
+    until = datetime.fromisoformat(now) + timedelta(hours=COOLDOWN_HOURS)
+    state.retry_after[number] = until.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _server_trouble(error: ModelUnavailable, model_works: bool, cfg: Config, post) -> ModelUnavailable | None:
-    """The failure that shows the server is in trouble, or None if the question is the suspect."""
-    if error.kind in ("unreachable", "missing-model"):
-        return error
-    if error.per_input and not model_works:
-        try:
-            generate(PROBE_PROMPT, cfg, post)
-        except ModelUnavailable as probe_error:
-            return probe_error
-    return None
+def _failure_policy(error: ModelUnavailable) -> tuple[bool, bool, bool]:
+    """For a failed generation: whether to cool the question, end the cycle and refund the asker."""
+    server_gone = error.kind in ("unreachable", "missing-model")  # no fault of the question's
+    return not server_gone, not error.per_input, server_gone
 
 
 def _under_cap(state: ServeState, cfg: Config, author: str, now: str) -> bool:
@@ -64,13 +57,6 @@ def _under_cap(state: ServeState, cfg: Config, author: str, now: str) -> bool:
     return len(state.spent[author]) < cfg.daily_cap_per_asker
 
 
-def _strike(state: ServeState, number: int) -> None:
-    """Two generations for one question that led to no post, and it is left alone."""
-    state.strikes[number] = state.strikes.get(number, 0) + 1
-    if state.strikes[number] >= 2:
-        state.skip.add(number)
-
-
 def _eligible(store: Store, cfg: Config, viewer: str, now: str, state: ServeState) -> list[Question]:
     """The stored questions this volunteer may answer, in ascending number order."""
     vectors = store.embeddings(cfg.embed_model)
@@ -78,7 +64,7 @@ def _eligible(store: Store, cfg: Config, viewer: str, now: str, state: ServeStat
     for q in store.questions():
         if q.closed or q.donated or not q.text.strip() or store.is_expired(q, now):
             continue
-        if q.number in state.skip or q.number not in vectors:
+        if q.number in state.retry_after or q.number not in vectors:
             continue
         if q.author == viewer or (cfg.serve_only and q.author not in cfg.serve_only):
             continue
@@ -157,14 +143,20 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
     # Nobody sees a non-member's posts, and sync drops them, so every cycle would try the same questions again.
     if viewer not in members:
         return [Action("error", 0, "you are not on the members list")]
-    known = set(state.unembeddable)
+    state.retry_after = {n: until for n, until in state.retry_after.items() if until > now}
+    cooling = set(state.retry_after)
+    failed, trouble = set(cooling), None
     try:
-        index_missing(store, cfg, post, state.unembeddable)
+        index_missing(store, cfg, post, failed)
     except ModelUnavailable as e:
-        return [*_set_aside(state, known), Action("error", 0, str(e))]
+        trouble = e
+    actions = []
+    for number in sorted(failed - cooling):
+        _cool(state, number, now)
+        actions.append(Action("error", number, "could not be embedded; will be retried later"))
+    if trouble:
+        return [*actions, Action("error", 0, str(trouble))]
 
-    actions = _set_aside(state, known)
-    model_works = False  # a generation has succeeded in this cycle
     for q in _eligible(store, cfg, viewer, now, state):
         if not _under_cap(state, cfg, q.author, now):  # used up by an earlier question in this cycle
             continue
@@ -173,29 +165,29 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
         try:
             reply = generate(prompt, cfg, post)
         except ModelUnavailable as e:
-            if trouble := _server_trouble(e, model_works, cfg, post):
-                state.spent[q.author].pop()
-                actions.append(Action("error", 0, str(trouble)))
+            cool, end, refund = _failure_policy(e)
+            if refund:
+                state.spent[q.author].pop()  # the entry appended just above
+            if cool:
+                _cool(state, q.number, now)
+            actions.append(Action("error", q.number if cool else 0, str(e)))
+            if end:
                 break
-            model_works = model_works or e.per_input  # it already had, or the probe just did
-            _strike(state, q.number)
-            actions.append(Action("error", q.number, str(e)))
             continue
-        model_works = True
         body, refusal = _checked(reply, cfg.answer_model)
         if refusal:
-            state.skip.add(q.number)
+            _cool(state, q.number, now)
             actions.append(Action("error", q.number, refusal))
             continue
         try:
             if reason := _reason_not_to_post(gh, store, cfg, members, viewer, q, now):
-                _strike(state, q.number)
+                _cool(state, q.number, now)
                 actions.append(Action("skipped", q.number, reason))
                 continue
             gh.create_comment(q.number, body)
         except GitHubError as e:
             if "rate limit" not in str(e).lower():
-                state.skip.add(q.number)
+                _cool(state, q.number, now)
             actions.append(_github_error(q.number, e))
             break
         actions.append(Action("answered", q.number, ""))

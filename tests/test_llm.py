@@ -48,8 +48,8 @@ def test_embed_payload_is_exact(fake_post, cfg):
     (ConnectionRefusedError(), "127.0.0.1:11434.*start Ollama", "unreachable"),
     (urllib.error.URLError("down"), "start Ollama", "unreachable"),
     (http.client.RemoteDisconnected("gone"), "start Ollama", "unreachable"),
-    (TimeoutError(), "start Ollama", "timeout"),
-    (urllib.error.URLError(TimeoutError()), "start Ollama", "timeout"),
+    (TimeoutError(), "did not answer within {timeout} seconds", "timeout"),
+    (urllib.error.URLError(TimeoutError()), "did not answer within {timeout} seconds", "timeout"),
     (urllib.error.HTTPError("u", 404, "Not Found", {}, None), "ollama pull {model}", "missing-model"),
     (urllib.error.HTTPError("u", 400, "Bad Request", {}, None), "400", "http"),
     (urllib.error.HTTPError("u", 500, "Server Error", {}, None), "500", "http"),
@@ -57,9 +57,10 @@ def test_embed_payload_is_exact(fake_post, cfg):
     (json.JSONDecodeError("no", "<html>", 0), "unexpected reply", "malformed"),
 ])
 def test_every_transport_failure_is_model_unavailable(cfg, call, model, exc, needle, kind):
-    with pytest.raises(ModelUnavailable, match=needle.format(model=model)) as caught:
+    with pytest.raises(ModelUnavailable, match=needle.format(model=model, timeout=cfg.answer_timeout_s)) as caught:
         call("p", cfg, post=raising(exc))
     assert caught.value.kind == kind and caught.value.per_input is (kind in ("http", "malformed"))
+    assert ("start Ollama" in str(caught.value)) is (kind == "unreachable")
 
 
 @pytest.mark.parametrize("reply", [

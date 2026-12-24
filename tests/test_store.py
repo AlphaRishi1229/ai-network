@@ -76,6 +76,14 @@ def test_embedding_is_replaced_for_its_model_only(store):
     assert store.embedding_hash(1, "e1") == "h3" and store.embedding_hash(1, "e2") == "h2"
 
 
+def test_delete_embedding_removes_that_one_vector(store):
+    store.set_embedding(1, "e1", "h", [0.1]); store.set_embedding(1, "e2", "h", [0.2])
+    store.set_embedding(2, "e1", "h", [0.3])
+    store.delete_embedding(1, "e1")
+    assert store.embeddings("e1") == {2: [0.3]} and store.embeddings("e2") == {1: [0.2]}
+    assert store.embedding_hash(1, "e1") is None
+
+
 def test_meta_and_members(store):
     assert store.get_meta("members") is None and store.members() == set()
     store.set_meta("members", "")
@@ -120,6 +128,8 @@ def test_every_write_method_commits(tmp_path):
     assert not writer.db.in_transaction and len(reader.reactions(10)) == 1
     writer.set_embedding(1, "e", "h", [1.0])
     assert not writer.db.in_transaction and reader.embeddings("e") == {1: [1.0]}
+    writer.delete_embedding(1, "e")
+    assert not writer.db.in_transaction and reader.embeddings("e") == {}
     writer.set_meta("k", "v")
     assert not writer.db.in_transaction and reader.get_meta("k") == "v"
     writer.delete_missing({1}, set())

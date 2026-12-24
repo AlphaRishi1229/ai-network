@@ -194,6 +194,7 @@ class FakePost:
         self.calls, self.prompts = [], []
         self._replies, self._vectors, self._texts = [], [], []
         self._failures, self._generate_failures = [], []
+        self._generate_failure = None
         self._all_equal = False
 
     @staticmethod
@@ -217,6 +218,13 @@ class FakePost:
     def fail_generate_once(self, exc):
         self._generate_failures.append(exc)
 
+    def fail_every_generate(self, exc):
+        self._generate_failure = exc
+
+    def stop_failing(self):
+        """Undo `fail_every_generate`."""
+        self._generate_failure = None
+
     def set_all_vectors_equal(self):
         self._all_equal = True
 
@@ -230,6 +238,8 @@ class FakePost:
             raise self._failures.pop(0)
         if generating and self._generate_failures:
             raise self._generate_failures.pop(0)
+        if generating and self._generate_failure:
+            raise self._generate_failure
         if self._replies:
             return self._replies.pop(0)
         if generating:
