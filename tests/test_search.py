@@ -1,10 +1,11 @@
 import hashlib
+import urllib.error
 from dataclasses import replace
 
 import pytest
 from conftest import NOW, add_q
 
-from ainet.llm import ModelUnavailable
+from ainet.llm import MAX_QUESTION_CHARS, ModelUnavailable
 from ainet.search import cosine, index_missing, nearest, text_hash
 
 
@@ -79,11 +80,42 @@ def test_index_missing_skips_empty_text(store, cfg, fake_post):
     assert index_missing(store, cfg, post=fake_post) == 1 and len(fake_post.calls) == 1
 
 
+def failing_for(fake_post, text, exc):
+    def post(url, payload, timeout):
+        if payload["input"] == text:
+            raise exc
+        return fake_post(url, payload, timeout)
+
+    return post
+
+
 def test_index_missing_keeps_what_was_embedded_before_a_failure(store, cfg, fake_post):
     add_q(store, 1, text="a")
     add_q(store, 2, text="b")
-    fake_post.reply({"embeddings": [[1.0]]})
-    fake_post.reply({})
+    failed = set()
     with pytest.raises(ModelUnavailable):
-        index_missing(store, cfg, post=fake_post)
-    assert list(store.embeddings(cfg.embed_model)) == [1]
+        index_missing(store, cfg, post=failing_for(fake_post, "b", ConnectionRefusedError()), failed=failed)
+    assert list(store.embeddings(cfg.embed_model)) == [1] and failed == set()
+
+
+@pytest.mark.parametrize("failed", [None, set()])
+def test_index_missing_carries_on_past_a_text_the_server_cannot_embed(store, cfg, fake_post, failed):
+    for n, text in enumerate("abc", start=1):
+        add_q(store, n, text=text)
+    error = urllib.error.HTTPError("u", 500, "Server Error", {}, None)
+    assert index_missing(store, cfg, post=failing_for(fake_post, "b", error), failed=failed) == 2
+    assert list(store.embeddings(cfg.embed_model)) == [1, 3] and failed in (None, {2})
+
+
+def test_index_missing_does_not_try_the_failed_ones(store, cfg, fake_post):
+    add_q(store, 1, text="a")
+    add_q(store, 2, text="b")
+    assert index_missing(store, cfg, post=fake_post, failed={1}) == 1
+    assert [payload["input"] for _, payload, _ in fake_post.calls] == ["b"]
+
+
+def test_index_missing_sends_only_the_start_of_a_long_question(store, cfg, fake_post):
+    add_q(store, 1, text="x" * 60000)
+    assert index_missing(store, cfg, post=fake_post) == 1
+    assert fake_post.calls[0][1]["input"] == "x" * MAX_QUESTION_CHARS
+    assert store.embedding_hash(1, cfg.embed_model) == text_hash("x" * 60000)  # so it is not embedded again

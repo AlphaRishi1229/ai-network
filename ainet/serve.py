@@ -1,6 +1,6 @@
 """One cycle of a volunteer's machine. It posts under their account with nobody watching; board text is untrusted."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 
 from ainet.config import Config
@@ -11,7 +11,7 @@ from ainet.rank import counted, rank, scores
 from ainet.search import index_missing, nearest
 from ainet.secrets import find_secrets
 from ainet.store import Question, Store
-from ainet.sync import sync
+from ainet.sync import expires_days, sync
 from ainet.textsafe import clean_for_terminal, outgoing
 
 
@@ -23,28 +23,50 @@ class Action:
     github_error: bool = False
 
 
+@dataclass
+class ServeState:
+    """What one `serve` process remembers between cycles. Nothing on the board can change it."""
+
+    skip: set[int] = field(default_factory=set)  # questions not to try again
+    skip_votes: set[int] = field(default_factory=set)
+    strikes: dict[int, int] = field(default_factory=dict)  # by question
+    spent: dict[str, list[str]] = field(default_factory=dict)  # by author, when each generation was started
+    unembeddable: set[int] = field(default_factory=set)
+
+
 def _github_error(number: int, error: GitHubError) -> Action:
     return Action("error", number, clean_for_terminal(str(error)), github_error=True)
 
 
-def _eligible(store: Store, cfg: Config, viewer: str, now: str, skip: set[int]) -> list[Question]:
+def _under_cap(state: ServeState, cfg: Config, author: str, now: str) -> bool:
+    """Whether another generation may be spent on this author. Forgets the ones more than a day old."""
+    cutoff = datetime.fromisoformat(now) - timedelta(days=1)
+    state.spent[author] = [t for t in state.spent.get(author, []) if datetime.fromisoformat(t) >= cutoff]
+    return len(state.spent[author]) < cfg.daily_cap_per_asker
+
+
+def _strike(state: ServeState, number: int) -> None:
+    """Two generations for one question that led to no post, and it is left alone."""
+    state.strikes[number] = state.strikes.get(number, 0) + 1
+    if state.strikes[number] >= 2:
+        state.skip.add(number)
+
+
+def _eligible(store: Store, cfg: Config, viewer: str, now: str, state: ServeState) -> list[Question]:
     """The stored questions this volunteer may answer, in ascending number order."""
-    questions = store.questions()
-    at = datetime.fromisoformat(now)
-    asked_today = [
-        q.author for q in questions
-        if not q.donated and timedelta() <= at - datetime.fromisoformat(q.created_at) <= timedelta(days=1)
-    ]
+    vectors = store.embeddings(cfg.embed_model)
     eligible = []
-    for q in questions:
-        if q.closed or q.donated or not q.text.strip() or q.number in skip or store.is_expired(q, now):
+    for q in store.questions():
+        if q.closed or q.donated or not q.text.strip() or store.is_expired(q, now):
+            continue
+        if q.number in state.skip or q.number not in vectors:
             continue
         if q.author == viewer or (cfg.serve_only and q.author not in cfg.serve_only):
             continue
         answers = store.answers(q.number)
         if len(answers) >= cfg.max_answers or any(a.author == viewer for a in answers):
             continue
-        if asked_today.count(q.author) <= cfg.daily_cap_per_asker:
+        if _under_cap(state, cfg, q.author, now):
             eligible.append(q)
     return eligible
 
@@ -77,10 +99,12 @@ def _checked(reply: str, model: str) -> tuple[str, str]:
         return "", "answer withheld: too many backticks in a row"
 
 
-def _reason_not_to_post(gh: GitHub, cfg: Config, members: set[str], viewer: str, number: int) -> str | None:
+def _reason_not_to_post(
+    gh: GitHub, store: Store, cfg: Config, members: set[str], viewer: str, question: Question, now: str
+) -> str | None:
     """Read the question again, as the model's time has passed since the sync."""
-    comments = gh.list_comments(number)
-    issue = gh.get_question(number)
+    comments = gh.list_comments(question.number)
+    issue = gh.get_question(question.number)
     authors = [
         c["user"]["login"].lower() for c in comments
         if c["user"] and c["user"]["login"].lower() in members
@@ -95,13 +119,16 @@ def _reason_not_to_post(gh: GitHub, cfg: Config, members: set[str], viewer: str,
     post = parse_post(issue["body"])
     if post is None or post.kind != "question":
         return "it is no longer a question"
+    if post.fields.get("donated") == "true":
+        return "it is now donated"
+    current = replace(question, expires_days=expires_days(post.fields.get("expires-days", "")))
+    if store.is_expired(current, now):
+        return "it has expired"
     return None
 
 
-def serve_once(
-    gh: GitHub, store: Store, cfg: Config, post, now: str, skip: set[int], skip_votes: set[int]
-) -> list[Action]:
-    """Sync, index and answer. Adds to `skip` the questions this process should not try again."""
+def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: ServeState) -> list[Action]:
+    """Sync, index and answer, updating `state`."""
     try:
         viewer = gh.viewer()
         sync(gh, store, now)
@@ -112,31 +139,36 @@ def serve_once(
     if viewer not in members:
         return [Action("error", 0, "you are not on the members list")]
     try:
-        index_missing(store, cfg, post)
+        index_missing(store, cfg, post, state.unembeddable)
     except ModelUnavailable as e:
         return [Action("error", 0, str(e))]
 
     actions = []
-    for q in _eligible(store, cfg, viewer, now, skip):
+    for q in _eligible(store, cfg, viewer, now, state):
+        if not _under_cap(state, cfg, q.author, now):  # used up by an earlier question in this cycle
+            continue
         prompt = build_answer_prompt(q.text, _references(store, cfg, members, q.number, now))
+        state.spent[q.author].append(now)
         try:
             reply = generate(prompt, cfg, post)
         except ModelUnavailable as e:
+            _strike(state, q.number)
             actions.append(Action("error", q.number, str(e)))
             continue
         body, refusal = _checked(reply, cfg.answer_model)
         if refusal:
-            skip.add(q.number)
+            state.skip.add(q.number)
             actions.append(Action("error", q.number, refusal))
             continue
         try:
-            if reason := _reason_not_to_post(gh, cfg, members, viewer, q.number):
+            if reason := _reason_not_to_post(gh, store, cfg, members, viewer, q, now):
+                _strike(state, q.number)
                 actions.append(Action("skipped", q.number, reason))
                 continue
             gh.create_comment(q.number, body)
         except GitHubError as e:
             if "rate limit" not in str(e).lower():
-                skip.add(q.number)
+                state.skip.add(q.number)
             actions.append(_github_error(q.number, e))
             break
         actions.append(Action("answered", q.number, ""))

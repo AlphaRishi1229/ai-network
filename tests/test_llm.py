@@ -44,19 +44,21 @@ def test_embed_payload_is_exact(fake_post, cfg):
 
 
 @pytest.mark.parametrize("call,model", [(generate, "m"), (embed, "e")])
-@pytest.mark.parametrize("exc,needle", [
-    (ConnectionRefusedError(), "127.0.0.1:11434.*start Ollama"),
-    (TimeoutError(), "start Ollama"),
-    (urllib.error.URLError("down"), "start Ollama"),
-    (http.client.RemoteDisconnected("gone"), "start Ollama"),
-    (urllib.error.HTTPError("u", 404, "Not Found", {}, None), "ollama pull {model}"),
-    (urllib.error.HTTPError("u", 500, "Server Error", {}, None), "500"),
-    (http.client.IncompleteRead(b""), "unexpected reply"),
-    (json.JSONDecodeError("no", "<html>", 0), "unexpected reply"),
+@pytest.mark.parametrize("exc,needle,per_input", [
+    (ConnectionRefusedError(), "127.0.0.1:11434.*start Ollama", False),
+    (TimeoutError(), "start Ollama", False),
+    (urllib.error.URLError("down"), "start Ollama", False),
+    (http.client.RemoteDisconnected("gone"), "start Ollama", False),
+    (urllib.error.HTTPError("u", 404, "Not Found", {}, None), "ollama pull {model}", False),
+    (urllib.error.HTTPError("u", 400, "Bad Request", {}, None), "400", True),
+    (urllib.error.HTTPError("u", 500, "Server Error", {}, None), "500", True),
+    (http.client.IncompleteRead(b""), "unexpected reply", True),
+    (json.JSONDecodeError("no", "<html>", 0), "unexpected reply", True),
 ])
-def test_every_transport_failure_is_model_unavailable(cfg, call, model, exc, needle):
-    with pytest.raises(ModelUnavailable, match=needle.format(model=model)):
+def test_every_transport_failure_is_model_unavailable(cfg, call, model, exc, needle, per_input):
+    with pytest.raises(ModelUnavailable, match=needle.format(model=model)) as caught:
         call("p", cfg, post=raising(exc))
+    assert caught.value.per_input is per_input
 
 
 @pytest.mark.parametrize("reply", [
@@ -66,10 +68,10 @@ def test_every_transport_failure_is_model_unavailable(cfg, call, model, exc, nee
 def test_malformed_replies_are_model_unavailable(cfg, fake_post, reply):
     fake_post.reply(reply)
     fake_post.reply(reply)
-    with pytest.raises(ModelUnavailable, match="unexpected reply"):
-        generate("p", cfg, post=fake_post)
-    with pytest.raises(ModelUnavailable, match="unexpected reply"):
-        embed("x", cfg, post=fake_post)
+    for call in (generate, embed):
+        with pytest.raises(ModelUnavailable, match="unexpected reply") as caught:
+            call("p", cfg, post=fake_post)
+        assert caught.value.per_input
 
 
 def test_default_post_uses_no_proxy_and_follows_no_redirect(monkeypatch):

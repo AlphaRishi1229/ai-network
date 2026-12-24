@@ -13,6 +13,7 @@ from ainet.cli import main
 from ainet.config import Config
 from ainet.format import parse_post, render_answer, render_question, title_for
 from ainet.gh import REACTIONS, GitHubError
+from ainet.serve import ServeState
 from ainet.store import Answer, Question, Reaction, Store
 
 NOW = "2026-12-24T00:00:00Z"
@@ -266,7 +267,7 @@ class Env:
         self.gh, self.store, self.cfg, self.post = gh, store, cfg, post
         self.now = NOW
         self._out, self._err = io.StringIO(), io.StringIO()
-        self._skip, self._skip_votes = set(), set()
+        self._state = ServeState()
         self.stdin()
 
     def stdin(self, *lines, tty=True):
@@ -330,10 +331,10 @@ class Env:
 
     @property
     def args(self):
-        """Keyword arguments for `serve_once`. The skip sets are the same ones on every read."""
+        """Keyword arguments for `serve_once`. The state is the same object on every read."""
         return {
             "gh": self.gh, "store": self.store, "cfg": self.cfg, "post": self.post, "now": self.now,
-            "skip": self._skip, "skip_votes": self._skip_votes,
+            "state": self._state,
         }
 
 

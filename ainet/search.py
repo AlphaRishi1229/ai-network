@@ -4,7 +4,7 @@ import hashlib
 import math
 
 from ainet.config import Config
-from ainet.llm import default_post, embed
+from ainet.llm import MAX_QUESTION_CHARS, ModelUnavailable, default_post, embed
 from ainet.store import Store
 
 
@@ -34,13 +34,26 @@ def nearest(
     return sorted((s for s in scored if s[1] >= minimum), key=lambda s: -s[1])[:k]
 
 
-def index_missing(store: Store, cfg: Config, post=default_post) -> int:
-    """Embed the questions that are new or edited since they were last embedded. Return how many."""
+def index_missing(store: Store, cfg: Config, post=default_post, failed: set[int] | None = None) -> int:
+    """Embed the questions that are new or edited since they were last embedded. Return how many.
+
+    A question the server cannot embed is passed over and added to `failed`; those in `failed` are not tried.
+    """
     count = 0
     for q in store.questions():
         digest = text_hash(q.text)
         # Ollama returns no vector for an empty input.
-        if q.text.strip() and store.embedding_hash(q.number, cfg.embed_model) != digest:
-            store.set_embedding(q.number, cfg.embed_model, digest, embed(q.text, cfg, post))
-            count += 1
+        current = store.embedding_hash(q.number, cfg.embed_model) == digest
+        if current or not q.text.strip() or q.number in (failed or ()):
+            continue
+        try:
+            vec = embed(q.text[:MAX_QUESTION_CHARS], cfg, post)
+        except ModelUnavailable as e:
+            if not e.per_input:
+                raise
+            if failed is not None:
+                failed.add(q.number)
+            continue
+        store.set_embedding(q.number, cfg.embed_model, digest, vec)
+        count += 1
     return count

@@ -66,9 +66,9 @@ def test_env_vector_of_is_the_vector_of_the_question_text(env):
     assert env.vector_of(1) == FakePost.vector("why?")
 
 
-def test_env_args_are_for_serve_once_and_keep_their_skip_sets(env):
+def test_env_args_are_for_serve_once_and_keep_their_state(env):
     args = env.args
-    assert set(args) == {"gh", "store", "cfg", "post", "now", "skip", "skip_votes"}
+    assert set(args) == {"gh", "store", "cfg", "post", "now", "state"}
     assert args["gh"] is env.gh and args["now"] == NOW
-    args["skip"].add(1)
-    assert env.args["skip"] == {1} and env.args["skip_votes"] == set()
+    args["state"].skip.add(1)
+    assert env.args["state"].skip == {1} and env.args["state"].skip_votes == set()

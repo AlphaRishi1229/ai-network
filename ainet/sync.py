@@ -25,7 +25,7 @@ def _member_post(item: dict, members: set[str], kind: str) -> tuple[str, Post] |
     return login, post
 
 
-def _expires_days(value: str) -> int:
+def expires_days(value: str) -> int:
     # At most three digits: int() raises on a very long digit string.
     days = int(value) if re.fullmatch(r"[0-9]{1,3}", value) else 0
     return days if 1 <= days <= 365 else 90
@@ -55,7 +55,7 @@ def sync(gh: GitHub, store: Store, now: str) -> SyncResult:
         store.upsert_question(
             Question(
                 number, author, issue["created_at"], issue["title"], post.text,
-                _expires_days(post.fields.get("expires-days", "")),
+                expires_days(post.fields.get("expires-days", "")),
                 issue["state"] == "closed", post.fields.get("donated") == "true",
             )
         )

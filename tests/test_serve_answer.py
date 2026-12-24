@@ -1,10 +1,11 @@
 """One cycle of `serve`: which questions are answered, what the model is given and what is posted."""
 
+import urllib.error
 from dataclasses import replace
 
 import pytest
 
-from ainet.format import parse_post, render_answer
+from ainet.format import parse_post, render_answer, render_question
 from ainet.gh import GitHubError
 from ainet.llm import ANSWER_RULES, ModelUnavailable, build_answer_prompt
 from ainet.serve import Action, serve_once
@@ -16,6 +17,20 @@ def answered(actions):
     return [a.question for a in actions if a.kind == "answered"]
 
 
+def failing_embed(env, text):
+    """env.post, except that embedding `text` gets an HTTP 500. Returns it and the texts it was asked to embed."""
+    embedded = []
+
+    def post(url, payload, timeout):
+        if url.endswith("/api/embed"):
+            embedded.append(payload["input"])
+            if payload["input"] == text:
+                raise urllib.error.HTTPError(url, 500, "Server Error", {}, None)
+        return env.post(url, payload, timeout)
+
+    return post, embedded
+
+
 def test_eligibility(env):
     env.question(1, author="me")
     env.question(2, author="ann", donated=True)
@@ -23,34 +38,55 @@ def test_eligibility(env):
     env.question(4, author="ann", state="closed")
     env.question(5, author="ann", age_hours=24 * 91)
     env.question(6, author="ann", answer_authors=["me"])
-    env.question(40, author="eve", text="")
-    env.question(41, author="eve", text=" \n\t ")
+    env.question(42, author="eve", text="")
+    env.question(43, author="eve", text=" \n\t ")
     for n in range(10, 21):
-        env.question(n, author="spam")  # 11 pool questions in 24h, cap is 10
+        env.question(n, author="spam")  # 11 questions, the cap is 10
     for n in range(30, 41):
         env.question(n, author="dan", donated=True)  # donations do not count toward the cap
     env.question(8, author="dan")
     env.question(7, author="bob")
     actions = serve_once(**env.args)
-    assert answered(actions) == [7, 8]
-    assert [a.question for a in actions] == [7, 8] and len(env.post.prompts) == 2  # the others are never tried
+    expected = [7, 8, *range(10, 20)]
+    assert answered(actions) == expected
+    assert [a.question for a in actions] == expected and len(env.post.prompts) == 12  # the others are never tried
 
 
-def test_daily_cap_counts_only_the_last_24_hours_whatever_the_state(env):
-    for n in range(1, 11):
-        env.question(n, author="spam")
-    env.question(11, author="spam", age_hours=25)
-    for n in range(21, 31):
-        env.question(n, author="ann")
-    env.question(31, author="ann", state="closed")
-    assert answered(serve_once(**env.args)) == list(range(1, 12))
+def test_the_daily_cap_is_on_generations_whatever_the_age_of_the_questions(env):
+    for n in range(1, 201):
+        env.question(n, author="spam", age_hours=25)
+    cap = env.cfg.daily_cap_per_asker
+    assert answered(serve_once(**env.args)) == list(range(1, cap + 1)) and len(env.post.prompts) == cap
+    assert serve_once(**env.args) == [] and len(env.post.prompts) == cap
+    exactly_a_day_later = env.args | {"now": "2026-12-25T00:00:00Z"}
+    assert serve_once(**exactly_a_day_later) == []
+    later = env.args | {"now": "2026-12-25T01:00:00Z"}
+    assert answered(serve_once(**later)) == list(range(cap + 1, 2 * cap + 1))
+    assert len(env.args["state"].spent["spam"]) == cap  # the old entries are dropped
+
+
+def test_removing_answered_questions_does_not_restore_the_allowance(env):
+    env.args["state"].spent["ann"] = ["2026-12-23T12:00:00Z"] * 9
+    env.question(1, author="ann")
+    assert answered(serve_once(**env.args)) == [1]
+    env.gh.issues[1]["body"] = "edited away"
+    env.question(2, author="ann")
+    assert serve_once(**env.args) == [] and len(env.post.prompts) == 1
+
+
+def test_a_failed_generation_counts_against_the_cap(env):
+    env.question(1, author="ann")
+    env.question(2, author="ann")
+    env.post.fail_generate_once(TimeoutError())
+    args = env.args | {"cfg": replace(env.cfg, daily_cap_per_asker=1)}
+    assert [a.question for a in serve_once(**args)] == [1] and len(env.post.prompts) == 1
 
 
 def test_serve_only_and_skip(env):
     env.question(1, author="ann")
     env.question(2, author="bob")
     env.question(3, author="bob")
-    env.args["skip"].add(3)
+    env.args["state"].skip.add(3)
     args = env.args | {"cfg": replace(env.cfg, serve_only=("bob",))}
     assert answered(serve_once(**args)) == [2]
 
@@ -72,9 +108,17 @@ def test_the_reread_happens_after_the_model_and_just_before_posting(env):
     assert actions == [Action("answered", 1, "")]
 
 
-@pytest.mark.parametrize("change", ["third_answer", "closed", "my_own", "not_a_question"])
-def test_recheck_before_posting(env, change):
-    env.question(1, author="ann", answers=2)
+@pytest.mark.parametrize("change, reason", [
+    ("third_answer", "it has enough answers"),
+    ("closed", "it is closed"),
+    ("my_own", "you have already answered it"),
+    ("not_a_question", "it is no longer a question"),
+    ("donated", "it is now donated"),
+    ("expired", "it has expired"),
+])
+def test_recheck_before_posting(env, change, reason):
+    # With no answers yet, only the viewer's own check can stop a second answer by the viewer.
+    env.question(1, author="ann", answers=0 if change == "my_own" else 2, age_hours=48)
 
     def later():
         if change == "third_answer":
@@ -85,10 +129,21 @@ def test_recheck_before_posting(env, change):
             env.gh.add_comment(1, 198, "Me", render_answer("mine", "m", [], False))
         if change == "not_a_question":
             env.gh.issues[1]["body"] = "never mind"
+        if change == "donated":
+            env.gh.issues[1]["body"] = render_question("question 1", donated=True)
+        if change == "expired":
+            env.gh.issues[1]["body"] = render_question("question 1", expires_days=1)
 
     env.gh.on_list_comments(1, later)
-    actions = serve_once(**env.args)
-    assert env.gh.posted_comments == [] and [a.kind for a in actions] == ["skipped"]
+    assert serve_once(**env.args) == [Action("skipped", 1, reason)] and env.gh.posted_comments == []
+
+
+def test_recheck_falls_back_to_the_usual_expiry_as_sync_does(env):
+    env.question(1, author="ann", age_hours=48)
+    env.gh.on_list_comments(
+        1, lambda: env.gh.issues[1].update(body=render_question("question 1", expires_days=0))
+    )
+    assert answered(serve_once(**env.args)) == [1]
 
 
 def test_recheck_ignores_strangers_and_comments_that_are_not_answers(env):
@@ -109,7 +164,7 @@ def test_a_viewer_who_is_not_a_member_does_nothing(env):
     env.gh.members.remove("me")
     env.question(1, author="ann")
     assert serve_once(**env.args) == [Action("error", 0, "you are not on the members list")]
-    assert env.post.calls == [] and env.gh.posted_comments == [] and env.args["skip"] == set()
+    assert env.post.calls == [] and env.gh.posted_comments == [] and env.args["state"].skip == set()
 
 
 def test_prompt_is_the_rules_then_the_question_then_the_references(env):
@@ -188,7 +243,7 @@ def test_bad_model_output_is_not_posted_and_not_retried(env):
     assert details == [
         "empty answer", "answer withheld: it looked like a secret", "answer withheld: too many backticks in a row",
     ]
-    assert env.gh.posted_comments == [] and env.args["skip"] == {1, 2, 3} and serve_once(**env.args) == []
+    assert env.gh.posted_comments == [] and env.args["state"].skip == {1, 2, 3} and serve_once(**env.args) == []
 
 
 def test_control_and_invisible_characters_never_reach_the_post(env):
@@ -199,6 +254,13 @@ def test_control_and_invisible_characters_never_reach_the_post(env):
     actions = serve_once(**env.args)
     assert env.gh.posted_comments[0].body == render_answer("[31mred", model="m", sources=[], donated=False)
     assert actions[1] == Action("error", 2, "empty answer")
+
+
+def test_a_token_split_by_an_invisible_character_is_still_withheld(env):
+    env.question(1, author="ann")
+    env.post.reply_text("ghp_" + "a" * 18 + "\u200b" + "a" * 18)  # a whole token once `outgoing` has run
+    assert serve_once(**env.args) == [Action("error", 1, "answer withheld: it looked like a secret")]
+    assert env.gh.posted_comments == []
 
 
 def test_model_output_is_posted_verbatim_inside_a_fence(env):
@@ -221,7 +283,7 @@ def test_model_failure_on_one_question_does_not_stop_the_rest(env):
     env.question(2, author="bob")
     env.post.fail_generate_once(ModelUnavailable("timed out"))
     kinds = [(a.kind, a.question) for a in serve_once(**env.args)]
-    assert ("error", 1) in kinds and ("answered", 2) in kinds and env.args["skip"] == set()
+    assert ("error", 1) in kinds and ("answered", 2) in kinds and env.args["state"].skip == set()
 
 
 def test_model_failure_while_indexing_ends_the_cycle(env):
@@ -231,12 +293,41 @@ def test_model_failure_while_indexing_ends_the_cycle(env):
     assert env.post.prompts == []
 
 
+def test_a_question_that_cannot_be_embedded_does_not_stop_the_others(env):
+    env.question(1, author="ann")
+    env.question(2, author="bob")
+    post, embedded = failing_embed(env, "question 2")
+    args = env.args | {"post": post}
+    assert serve_once(**args) == [Action("answered", 1, "")]
+    assert env.args["state"].unembeddable == {2} and len(env.post.prompts) == 1
+    del embedded[:]
+    assert serve_once(**args) == [] and embedded == []
+
+
+def test_two_failed_generations_and_the_question_is_left_alone(env):
+    env.question(1, author="ann")
+    for _ in range(5):
+        env.post.fail_generate_once(TimeoutError())
+    for _ in range(5):
+        serve_once(**env.args)
+    assert len(env.post.prompts) == 2 and env.args["state"].skip == {1}
+
+
+def test_an_author_who_makes_the_reread_fail_gets_two_generations(env):
+    env.question(1, author="ann")
+    for _ in range(5):
+        env.gh.issues[1]["state"] = "open"
+        env.gh.on_list_comments(1, lambda: env.gh.issues[1].update(state="closed"))
+        serve_once(**env.args)
+    assert len(env.post.prompts) == 2 and env.args["state"].skip == {1} and env.gh.posted_comments == []
+
+
 @pytest.mark.parametrize("call", ["viewer", "list_questions"])
 def test_github_error_before_any_question_is_one_cleaned_error(env, call):
     env.question(1, author="ann")
     env.gh.fail_on(call, GitHubError("HTTP 502\x1b[2J"))
     assert serve_once(**env.args) == [Action("error", 0, "HTTP 502[2J", github_error=True)]
-    assert env.args["skip"] == set() and env.post.calls == []
+    assert env.args["state"].skip == set() and env.post.calls == []
 
 
 @pytest.mark.parametrize("call", ["list_comments", "get_question", "create_comment"])
@@ -246,7 +337,7 @@ def test_github_error_ends_the_cycle_and_skips_that_question_next_time(env, call
     env.gh.fail_on(call, GitHubError("HTTP 403: locked\x07"))
     actions = serve_once(**env.args)
     assert actions == [Action("error", 1, "HTTP 403: locked", github_error=True)]
-    assert env.args["skip"] == {1} and len(env.post.prompts) == 1
+    assert env.args["state"].skip == {1} and len(env.post.prompts) == 1
     assert answered(serve_once(**env.args)) == [2]
 
 
@@ -255,4 +346,4 @@ def test_rate_limit_does_not_blacklist_the_question(env, message):
     env.question(1, author="ann")
     env.gh.fail_on("create_comment", GitHubError(message))
     assert [a.github_error for a in serve_once(**env.args)] == [True]
-    assert env.args["skip"] == set()
+    assert env.args["state"].skip == set()

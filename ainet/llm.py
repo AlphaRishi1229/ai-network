@@ -21,7 +21,9 @@ ANSWER_RULES = (
 
 
 class ModelUnavailable(Exception):
-    pass
+    def __init__(self, message: str, per_input: bool = False):
+        super().__init__(message)
+        self.per_input = per_input  # the server is there, but this one request got no usable reply
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -41,7 +43,7 @@ def default_post(url: str, payload: dict, timeout: float) -> dict:
 
 
 def _unexpected(url: str) -> ModelUnavailable:
-    return ModelUnavailable(f"the model server at {url} sent an unexpected reply")
+    return ModelUnavailable(f"the model server at {url} sent an unexpected reply", per_input=True)
 
 
 def _call(url: str, payload: dict, timeout: float, post) -> dict:
@@ -51,7 +53,7 @@ def _call(url: str, payload: dict, timeout: float, post) -> dict:
         if e.code == 404:
             model = payload["model"]
             raise ModelUnavailable(f"model {model} is not installed: run `ollama pull {model}`") from e
-        raise ModelUnavailable(f"the model server at {url} answered HTTP {e.code}") from e
+        raise ModelUnavailable(f"the model server at {url} answered HTTP {e.code}", per_input=True) from e
     except OSError as e:
         raise ModelUnavailable(f"cannot reach the model server at {url}: start Ollama") from e
     except (ValueError, http.client.HTTPException) as e:  # not JSON, or cut off
