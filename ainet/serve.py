@@ -14,6 +14,8 @@ from ainet.store import Question, Store
 from ainet.sync import expires_days, sync
 from ainet.textsafe import clean_for_terminal, outgoing
 
+PROBE_PROMPT = "Reply with the single word: ok"  # fixed, so no member has a say in whether it works
+
 
 @dataclass
 class Action:
@@ -41,6 +43,18 @@ def _github_error(number: int, error: GitHubError) -> Action:
 def _set_aside(state: ServeState, known: set[int]) -> list[Action]:
     """One report for each question that indexing has just given up on."""
     return [Action("error", n, "could not be embedded; set aside") for n in sorted(state.unembeddable - known)]
+
+
+def _server_trouble(error: ModelUnavailable, model_works: bool, cfg: Config, post) -> ModelUnavailable | None:
+    """The failure that shows the server is in trouble, or None if the question is the suspect."""
+    if error.kind in ("unreachable", "missing-model"):
+        return error
+    if error.per_input and not model_works:
+        try:
+            generate(PROBE_PROMPT, cfg, post)
+        except ModelUnavailable as probe_error:
+            return probe_error
+    return None
 
 
 def _under_cap(state: ServeState, cfg: Config, author: str, now: str) -> bool:
@@ -150,6 +164,7 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
         return [*_set_aside(state, known), Action("error", 0, str(e))]
 
     actions = _set_aside(state, known)
+    model_works = False  # a generation has succeeded in this cycle
     for q in _eligible(store, cfg, viewer, now, state):
         if not _under_cap(state, cfg, q.author, now):  # used up by an earlier question in this cycle
             continue
@@ -158,13 +173,15 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
         try:
             reply = generate(prompt, cfg, post)
         except ModelUnavailable as e:
-            if e.kind in ("unreachable", "missing-model"):  # the server's trouble, not this question's
+            if trouble := _server_trouble(e, model_works, cfg, post):
                 state.spent[q.author].pop()
-                actions.append(Action("error", 0, str(e)))
+                actions.append(Action("error", 0, str(trouble)))
                 break
+            model_works = model_works or e.per_input  # it already had, or the probe just did
             _strike(state, q.number)
             actions.append(Action("error", q.number, str(e)))
             continue
+        model_works = True
         body, refusal = _checked(reply, cfg.answer_model)
         if refusal:
             state.skip.add(q.number)
