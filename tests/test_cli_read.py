@@ -6,7 +6,7 @@ import pytest
 
 from ainet import cli
 from ainet.config import ConfigError
-from ainet.format import render_answer
+from ainet.format import MARKER_A, render_answer
 from ainet.gh import GitHubError
 from ainet.llm import ModelUnavailable
 from conftest import NOW
@@ -39,6 +39,25 @@ def test_check_shows_everything_about_the_question_and_its_answers(env):
     )
 
 
+def test_check_scores_only_the_reactions_that_count(env):
+    env.question(1, answer_authors=["bob"])
+    env.gh.add_reaction(101, "dan", "+1", created_at="2026-12-23T23:30:00Z")
+    env.gh.add_reaction(101, "eve", "rocket", created_at="2026-12-23T23:30:00Z")
+    env.gh.edit_comment(101, render_answer("new", "m", [], False), updated_at="2026-12-23T23:45:00Z")
+    env.gh.add_reaction(101, "bob", "+1")  # the author's own
+    env.run("check", "1")
+    assert "human score 0, votes 0," in env.out()
+
+
+def test_check_keeps_a_padded_model_value_short_and_on_one_line(env):
+    env.question(1, answer_authors=["bob"])
+    padding = " " * 100 + "\r\u2028\x0c\t" + " " * 100
+    model = f"big{padding}model{padding}" + "x" * 200
+    env.gh.edit_comment(101, f"{MARKER_A}\nmodel: {model}\n\n---\nhello", updated_at=NOW)
+    env.run("check", "1")
+    assert f"stated model: big model {'x' * 70}\n  hello\n" in env.out()
+
+
 def test_check_says_when_there_is_no_answer(env):
     env.question(1)
     assert env.run("check", "1") == 0
@@ -66,6 +85,14 @@ def test_check_refuses_a_number_that_is_not_a_question(env):
     for number in ("99", "2"):
         assert env.run("check", number) == 1
         assert env.out() == "" and "not a question" in env.err()
+
+
+@pytest.mark.parametrize("number", ["99999999999999999999", str(2**63), "0", "-1"])
+def test_a_number_no_post_can_have_is_refused_in_one_line(env, number):
+    assert env.run("check", number) == 1
+    assert env.err() == f"{number} is not a question on the board.\n"
+    assert env.run("verdict", number, "worked") == 1
+    assert env.err() == f"{number} is not an answer on the board.\n"
 
 
 def test_verdict(env):
@@ -115,8 +142,20 @@ def test_a_verdict_as_old_as_the_last_edit_is_already_recorded(env):
     env.question(1, answer_authors=["bob"])
     env.gh.edit_comment(101, render_answer("changed", "m", [], False), updated_at=NOW)
     env.gh.add_reaction(101, "me", "+1", created_at=NOW)
+    env.gh.add_reaction(101, "me", "rocket")  # a model vote is not a verdict
     assert env.run("verdict", "101", "worked") == 0 and "Already recorded." in env.out()
     assert env.gh.reactions_made == []
+
+
+def test_verdict_refuses_an_answer_edited_since_it_was_last_read(env):
+    env.question(1, answer_authors=["bob"])
+    env.run("check", "1")
+    env.gh.edit_comment(101, render_answer("changed", "m", [], False), updated_at=NOW)
+    assert env.run("verdict", "101", "worked") == 1
+    assert env.err() == 'This answer was edited since you last looked. Run "ainet check 1" and try again.\n'
+    assert env.gh.reactions_made == []
+    env.run("check", "1")
+    assert env.run("verdict", "101", "worked") == 0 and env.gh.reactions_made == [(101, "+1")]
 
 
 def test_verdict_given_before_an_edit_is_explained(env):

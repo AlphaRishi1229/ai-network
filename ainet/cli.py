@@ -56,12 +56,18 @@ def show_question(store: Store, number: int, now: str, out: TextIO) -> None:
         lines += [
             "",
             f"id {a.comment_id} by {a.author}, {a.created_at[:10]}{edited}",
-            f"human score {human}, votes {votes}, stated model: {a.model}",
+            # Short and single-spaced, so terminal wrapping cannot carry it past the indent.
+            f"human score {human}, votes {votes}, stated model: {' '.join(a.model.split())[:80]}",
             _indent(a.text),
         ]
     if not answers:
         lines += ["", "no answer yet"]
     print(clean_for_terminal("\n".join(lines)), file=out)
+
+
+def _stored(lookup, number: int):
+    # No post has a number outside this range, and SQLite raises on one above it.
+    return lookup(number) if 0 < number < 2**63 else None
 
 
 def _refuse(ctx: Context, message: str) -> int:
@@ -82,17 +88,24 @@ def _sync(ctx: Context, args: argparse.Namespace) -> int:
 
 def _check(ctx: Context, args: argparse.Namespace) -> int:
     sync(ctx.gh, ctx.store, ctx.now)
-    if not ctx.store.question(args.number):
+    if not _stored(ctx.store.question, args.number):
         return _refuse(ctx, f"{args.number} is not a question on the board.")
     show_question(ctx.store, args.number, ctx.now, ctx.stdout)
     return 0
 
 
 def _verdict(ctx: Context, args: argparse.Namespace) -> int:
+    seen = _stored(ctx.store.answer, args.answer_id)  # read before syncing: the text the member may have read
     sync(ctx.gh, ctx.store, ctx.now)
-    answer = ctx.store.answer(args.answer_id)
+    answer = _stored(ctx.store.answer, args.answer_id)
     if not answer:
         return _refuse(ctx, f"{args.answer_id} is not an answer on the board.")
+    if seen and seen.updated_at != answer.updated_at:
+        return _refuse(
+            ctx,
+            "This answer was edited since you last looked."
+            f' Run "ainet check {answer.question_number}" and try again.',
+        )
     viewer = ctx.gh.viewer()
     if answer.author == viewer:
         return _refuse(ctx, "You cannot give a verdict on your own answer.")
