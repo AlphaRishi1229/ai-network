@@ -197,8 +197,9 @@ def test_a_library_made_before_types_still_opens_and_reads_other(tmp_path):
 
 def test_an_old_library_that_cannot_be_upgraded_is_an_error_not_a_silent_pass(tmp_path):
     path = tmp_path / "library.db"
+    Store(path).db.close()
     db = sqlite3.connect(path)
-    db.execute("CREATE TABLE questions (number INTEGER PRIMARY KEY)")
+    db.execute("ALTER TABLE questions DROP COLUMN qtype")  # as a library made before types
     db.commit()
     db.close()
     path.chmod(0o444)
