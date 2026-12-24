@@ -279,6 +279,20 @@ def _search_and_post(ctx: Context, title: str, body: str, matches: list[tuple[in
     return 0
 
 
+def _index_what_can_be(ctx: Context) -> int:
+    """Index the board, passing over questions the model server fails on. Return how many it failed on."""
+    failed: set[int] = set()
+    while True:
+        try:
+            index_missing(ctx.store, ctx.cfg, ctx.post, failed=failed, now=ctx.now)
+        except ModelUnavailable as e:
+            if e.server_level:
+                raise
+            if e.kind != "timeout":  # a hung server would cost one wait for every question left
+                continue
+        return len(failed)
+
+
 def _ask(ctx: Context, args: argparse.Namespace) -> int:
     text = outgoing(args.text.strip())
     if not text.strip():
@@ -295,14 +309,16 @@ def _ask(ctx: Context, args: argparse.Namespace) -> int:
         return _refuse_secret(ctx, found)
 
     sync(ctx.gh, ctx.store, ctx.now)
-    index_missing(ctx.store, ctx.cfg, ctx.post)
-    vec = embed(text, ctx.cfg, ctx.post)
+    vec = embed(text, ctx.cfg, ctx.post)  # first: once it works, a later failure is about one stored question
+    unindexed = _index_what_can_be(ctx)
     matches = nearest(vec, ctx.store, ctx.cfg, ctx.now)
     closest = nearest(vec, ctx.store, ctx.cfg, ctx.now, k=1, min_similarity=-math.inf)
     entry = {
         "ts": ctx.now, "outcome": "declined", "question": None, "answered": None,
         "top_similarity": closest[0][1] if closest else None,
     }
+    if unindexed:
+        print(f"{unindexed} question(s) on the board could not be indexed and were not searched.", file=ctx.stdout)
     try:
         return _search_and_post(ctx, title, body, matches, entry)
     finally:  # exactly one line, however the rest went

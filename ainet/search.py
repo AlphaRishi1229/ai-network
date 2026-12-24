@@ -34,23 +34,25 @@ def nearest(
     return sorted((s for s in scored if s[1] >= minimum), key=lambda s: -s[1])[:k]
 
 
-def index_missing(store: Store, cfg: Config, post=default_post, failed: set[int] | None = None) -> int:
+def index_missing(
+    store: Store, cfg: Config, post=default_post, failed: set[int] | None = None, now: str | None = None,
+) -> int:
     """Embed the questions that are new or edited since they were last embedded. Return how many.
 
-    Those in `failed` are not tried. The first failure of the model server is raised. Unless the server is
-    unreachable or lacks the model, the question it failed on first loses its old vector and is added to `failed`.
+    Those in `failed` are not tried, nor, when `now` is given, those expired by then. The first failure of the model
+    server is raised. Unless it is `server_level`, the question it happened on loses its old vector and joins `failed`.
     """
     count = 0
     for q in store.questions():
         digest = text_hash(q.text)
         # Ollama returns no vector for an empty input.
         current = store.embedding_hash(q.number, cfg.embed_model) == digest
-        if current or not q.text.strip() or q.number in (failed or ()):
+        if current or not q.text.strip() or q.number in (failed or ()) or (now and store.is_expired(q, now)):
             continue
         try:
             vec = embed(q.text[:MAX_QUESTION_CHARS], cfg, post)
         except ModelUnavailable as e:
-            if e.kind not in ("unreachable", "missing-model"):
+            if not e.server_level:
                 store.delete_embedding(q.number, cfg.embed_model)
                 if failed is not None:
                     failed.add(q.number)

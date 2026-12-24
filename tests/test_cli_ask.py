@@ -1,4 +1,5 @@
 import dataclasses
+import urllib.error
 
 import pytest
 from conftest import NOW, FakePost, Stdin
@@ -89,9 +90,71 @@ def test_model_down_is_one_line_and_exit_1(env):
     env.post.fail_once(ModelUnavailable("start Ollama")); assert env.run("ask", "anything") == 1 and env.err().count("\n") == 1
 
 
-def test_a_question_that_cannot_be_embedded_stops_ask(env):
-    env.question(1); env.post.fail_once(ModelUnavailable("HTTP 500", "http")); env.stdin("y\n")
-    assert env.run("ask", "anything") == 1 and env.err() == "ainet: HTTP 500\n" and env.gh.created == []
+def failing_on(env, text, exc):
+    """Make embedding `text` raise `exc`, everything else as before. Every text matches every other."""
+    real = env.post
+    real.set_all_vectors_equal()
+
+    def post(url, payload, timeout):
+        if payload.get("input") == text:
+            raise exc
+        return real(url, payload, timeout)
+
+    env.post = post
+
+
+def server_error():
+    return urllib.error.HTTPError("u", 500, "Server Error", {}, None)
+
+
+NOT_SEARCHED = "1 question(s) on the board could not be indexed and were not searched."
+
+
+@pytest.mark.parametrize("bad, match", [(4, 1), (1, 2)])
+def test_one_unembeddable_question_does_not_disable_ask(env, bad, match):
+    for n in (1, 2, 3, 4):
+        env.question(n)
+    failing_on(env, f"question {bad}", server_error())
+    env.stdin(str(match))
+    assert env.run("ask", "anything") == 0 and env.asks()[-1]["question"] == match
+    assert env.out().index(NOT_SEARCHED) < env.out().index(f"{match}: similarity")
+    assert sorted(env.store.embeddings(env.cfg.embed_model)) == [n for n in (1, 2, 3, 4) if n != bad]
+
+
+def test_nothing_is_said_about_indexing_when_every_question_is_indexed(env):
+    env.question(1)
+    env.stdin("\n")
+    env.run("ask", "anything")
+    assert "could not be indexed" not in env.out()
+
+
+def test_a_timeout_while_indexing_stops_indexing_but_not_the_search(env):
+    for n in (1, 2, 3):
+        env.question(n)
+    failing_on(env, "question 2", TimeoutError())
+    env.stdin("1")
+    assert env.run("ask", "anything") == 0 and NOT_SEARCHED in env.out() and "1: similarity" in env.out()
+    assert list(env.store.embeddings(env.cfg.embed_model)) == [1]
+
+
+def test_a_server_that_goes_down_while_indexing_is_one_line_and_exit_1(env):
+    env.question(1); env.question(2)
+    failing_on(env, "question 2", ConnectionRefusedError())
+    assert env.run("ask", "anything") == 1 and env.err().count("\n") == 1 and env.gh.created == []
+    assert env.asks() == []
+
+
+def test_the_members_text_is_embedded_before_the_board_is_indexed(env):
+    env.question(1); env.post.fail_once(ModelUnavailable("HTTP 500", "http"))
+    assert env.run("ask", "anything") == 1 and env.err() == "ainet: HTTP 500\n"
+    assert [payload["input"] for _, payload, _ in env.post.calls] == ["anything"]
+
+
+def test_ask_does_not_embed_expired_questions(env):
+    env.question(1, age_hours=24 * 91); env.question(2)
+    env.stdin("\n")
+    env.run("ask", "anything")
+    assert list(env.store.embeddings(env.cfg.embed_model)) == [2]
 
 
 def test_preview_shows_exactly_what_is_posted_and_as_whom(env):

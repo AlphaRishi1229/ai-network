@@ -325,6 +325,36 @@ def test_an_entry_that_has_run_out_is_removed(env):
     assert answered(serve_once(**env.args)) == [1] and env.args["state"].retry_after == {}
 
 
+def test_what_a_clock_that_was_ahead_wrote_is_dropped(env):
+    env.question(1, author="ann")
+    env.gh.issues[1]["body"] = render_question("question 1", expires_days=365)  # still open six months ahead
+    env.post.reply_text("  ")
+    args = env.args | {"cfg": replace(env.cfg, daily_cap_per_asker=1)}
+    serve_once(**(args | {"now": "2027-06-24T00:00:00Z"}))
+    state = args["state"]
+    assert 1 in state.retry_after and state.spent["ann"] == ["2027-06-24T00:00:00Z"]
+    state.vote_retry_after.update({1: "2027-06-24T06:00:00Z", 2: NOW, 3: NOW_PLUS_6H})
+    assert answered(serve_once(**args)) == [1]
+    assert state.retry_after == {} and state.vote_retry_after == {3: NOW_PLUS_6H} and state.spent["ann"] == [NOW]
+
+
+def test_a_vector_deleted_by_another_process_mid_cycle_does_not_break_it(env):
+    env.question(1, author="ann"); env.question(2, author="bob")
+
+    def post(url, payload, timeout):
+        if url.endswith("/api/generate"):
+            env.store.delete_embedding(2, env.cfg.embed_model)  # as `ainet ask` may, on the shared database
+        return env.post(url, payload, timeout)
+
+    assert answered(serve_once(**(env.args | {"post": post}))) == [1, 2]
+
+
+def test_expired_questions_are_not_embedded(env):
+    env.question(1, author="ann", age_hours=24 * 91); env.question(2, author="bob")
+    cycle(env)
+    assert list(env.store.embeddings(env.cfg.embed_model)) == [2]
+
+
 def test_a_failed_question_waits_six_hours_then_is_tried_again(env):
     env.question(1, author="ann"); env.post.reply_text("  \n")                       # unusable once
     assert [a.detail for a in cycle(env) if a.kind == "error"] == ["empty answer"]
@@ -378,7 +408,7 @@ def test_a_server_in_trouble_costs_no_question_a_wait_or_an_allowance(env, failu
 def test_refund_returns_only_its_own_entry(env):
     env.question(1, author="ann"); cycle(env)                                         # one generation spent for ann
     env.question(2, author="ann"); env.post.fail_generate_once(ModelUnavailable("x", kind="unreachable"))
-    cycle(env, now=NOW_PLUS_1H); assert len(env.args["state"].spent["ann"]) == 1
+    cycle(env, now=NOW_PLUS_1H); assert env.args["state"].spent["ann"] == [NOW]
 
 
 def test_reread_skip_and_github_refusal_cool_the_question(env):
@@ -415,8 +445,10 @@ def test_github_error_ends_the_cycle_and_cools_that_question(env, call):
 
 
 @pytest.mark.parametrize("message", ["API rate limit exceeded", "secondary Rate Limit hit"])
-def test_rate_limit_cools_nothing(env, message):
+def test_a_rate_limited_post_cools_the_question_and_costs_one_generation(env, message):
     env.question(1, author="ann")
-    env.gh.fail_on("create_comment", GitHubError(message))
-    assert [a.github_error for a in serve_once(**env.args)] == [True]
-    assert env.args["state"].retry_after == {}
+    env.gh.fail_on("create_comment", GitHubError(message), times=4)
+    for _ in range(4):
+        cycle(env)
+    state = env.args["state"]
+    assert state.retry_after == {1: NOW_PLUS_6H} and len(env.post.prompts) == 1 and state.spent["ann"] == [NOW]

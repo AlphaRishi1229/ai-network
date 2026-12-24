@@ -26,9 +26,9 @@ class ModelUnavailable(Exception):
         self.kind = kind  # "unreachable" | "timeout" | "missing-model" | "http" | "malformed"
 
     @property
-    def per_input(self) -> bool:
-        """The server is there, but this one request got no usable reply."""
-        return self.kind in ("http", "malformed")
+    def server_level(self) -> bool:
+        """The server is the problem, whatever it was asked."""
+        return self.kind in ("unreachable", "missing-model")
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

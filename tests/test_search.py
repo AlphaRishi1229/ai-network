@@ -140,6 +140,13 @@ def test_embed_failure_policy_in_index_missing(store, cfg, fake_post):
     assert index_missing(store, cfg, post=fake_post, failed=failed) == 1 and list(store.embeddings(cfg.embed_model)) == [2]
 
 
+def test_index_missing_leaves_expired_questions_out_when_given_a_time(store, cfg, fake_post):
+    add_q(store, 1, created_at="2026-01-01T00:00:00Z", expires_days=30)
+    add_q(store, 2)
+    assert index_missing(store, cfg, post=fake_post, now=NOW) == 1 and list(store.embeddings(cfg.embed_model)) == [2]
+    assert index_missing(store, cfg, post=fake_post) == 1  # without a time, everything
+
+
 def test_index_missing_does_not_try_the_failed_ones(store, cfg, fake_post):
     add_q(store, 1, text="a")
     add_q(store, 2, text="b")

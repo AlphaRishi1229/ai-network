@@ -38,22 +38,34 @@ def _github_error(number: int, error: GitHubError) -> Action:
     return Action("error", number, clean_for_terminal(str(error)), github_error=True)
 
 
+def _cooldown_end(now: str) -> str:
+    until = datetime.fromisoformat(now) + timedelta(hours=COOLDOWN_HOURS)
+    return until.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _cool(state: ServeState, number: int, now: str) -> None:
     """Leave the question alone for a while."""
-    until = datetime.fromisoformat(now) + timedelta(hours=COOLDOWN_HOURS)
-    state.retry_after[number] = until.strftime("%Y-%m-%dT%H:%M:%SZ")
+    state.retry_after[number] = _cooldown_end(now)
+
+
+def _in_force(retry_after: dict[int, str], now: str) -> dict[int, str]:
+    """The cooldowns still running. One ending further off than a new one would was set by a clock that was ahead."""
+    latest = _cooldown_end(now)
+    return {number: until for number, until in retry_after.items() if now < until <= latest}
 
 
 def _under_cap(state: ServeState, cfg: Config, author: str, now: str) -> bool:
-    """Whether another generation may be spent on this author. Forgets the ones more than a day old."""
-    cutoff = datetime.fromisoformat(now) - timedelta(days=1)
-    state.spent[author] = [t for t in state.spent.get(author, []) if datetime.fromisoformat(t) >= cutoff]
+    """Whether another generation may be spent on this author. Forgets those over a day old or later than now."""
+    latest = datetime.fromisoformat(now)
+    cutoff = latest - timedelta(days=1)
+    state.spent[author] = [t for t in state.spent.get(author, []) if cutoff <= datetime.fromisoformat(t) <= latest]
     return len(state.spent[author]) < cfg.daily_cap_per_asker
 
 
-def _eligible(store: Store, cfg: Config, viewer: str, now: str, state: ServeState) -> list[Question]:
+def _eligible(
+    store: Store, cfg: Config, vectors: dict[int, list[float]], viewer: str, now: str, state: ServeState
+) -> list[Question]:
     """The stored questions this volunteer may answer, in ascending number order."""
-    vectors = store.embeddings(cfg.embed_model)
     eligible = []
     for q in store.questions():
         if q.closed or q.donated or not q.text.strip() or store.is_expired(q, now):
@@ -70,11 +82,12 @@ def _eligible(store: Store, cfg: Config, viewer: str, now: str, state: ServeStat
     return eligible
 
 
-def _references(store: Store, cfg: Config, members: set[str], number: int, now: str) -> list[tuple[str, str]]:
+def _references(
+    store: Store, cfg: Config, vectors: dict[int, list[float]], members: set[str], number: int, now: str
+) -> list[tuple[str, str]]:
     """(question, best answer) of similar questions whose best answer people have not marked down."""
-    vec = store.embeddings(cfg.embed_model)[number]
     references = []
-    for other, _ in nearest(vec, store, cfg, now, k=10, exclude=number):
+    for other, _ in nearest(vectors[number], store, cfg, now, k=10, exclude=number):
         answers = store.answers(other)
         if not answers:
             continue
@@ -137,11 +150,13 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
     # Nobody sees a non-member's posts, and sync drops them, so every cycle would try the same questions again.
     if viewer not in members:
         return [Action("error", 0, "you are not on the members list")]
-    state.retry_after = {n: until for n, until in state.retry_after.items() if until > now}
+    state.retry_after = _in_force(state.retry_after, now)
+    state.vote_retry_after = _in_force(state.vote_retry_after, now)
     cooling = set(state.retry_after)
+    # shortcut: a question edited while cooling keeps its old vector until the cooldown ends
     failed, trouble = set(cooling), None
     try:
-        index_missing(store, cfg, post, failed)
+        index_missing(store, cfg, post, failed, now=now)
     except ModelUnavailable as e:
         trouble = e
     actions = []
@@ -149,17 +164,20 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
         _cool(state, number, now)
         actions.append(Action("error", number, "could not be embedded; will be retried later"))
     if trouble:
+        # shortcut: each unembeddable question ends one cycle, fine for a small trusted board; batch or cap embed
+        # failures per cycle before admitting strangers
         return [*actions, Action("error", 0, str(trouble))]
 
-    for q in _eligible(store, cfg, viewer, now, state):
+    vectors = store.embeddings(cfg.embed_model)  # read once: `ainet ask` may delete from this database meanwhile
+    for q in _eligible(store, cfg, vectors, viewer, now, state):
         if not _under_cap(state, cfg, q.author, now):  # used up by an earlier question in this cycle
             continue
-        prompt = build_answer_prompt(q.text, _references(store, cfg, members, q.number, now))
+        prompt = build_answer_prompt(q.text, _references(store, cfg, vectors, members, q.number, now))
         state.spent[q.author].append(now)
         try:
             reply = generate(prompt, cfg, post)
         except ModelUnavailable as e:
-            if e.kind in ("unreachable", "missing-model"):  # no fault of the question's
+            if e.server_level:  # no fault of the question's
                 state.spent[q.author].pop()  # the entry appended just above
                 actions.append(Action("error", 0, str(e)))
             else:
@@ -178,8 +196,7 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
                 continue
             gh.create_comment(q.number, body)
         except GitHubError as e:
-            if "rate limit" not in str(e).lower():
-                _cool(state, q.number, now)
+            _cool(state, q.number, now)
             actions.append(_github_error(q.number, e))
             break
         actions.append(Action("answered", q.number, ""))

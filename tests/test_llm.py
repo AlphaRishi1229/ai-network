@@ -59,7 +59,7 @@ def test_embed_payload_is_exact(fake_post, cfg):
 def test_every_transport_failure_is_model_unavailable(cfg, call, model, exc, needle, kind):
     with pytest.raises(ModelUnavailable, match=needle.format(model=model, timeout=cfg.answer_timeout_s)) as caught:
         call("p", cfg, post=raising(exc))
-    assert caught.value.kind == kind and caught.value.per_input is (kind in ("http", "malformed"))
+    assert caught.value.kind == kind and caught.value.server_level is (kind in ("unreachable", "missing-model"))
     assert ("start Ollama" in str(caught.value)) is (kind == "unreachable")
 
 
