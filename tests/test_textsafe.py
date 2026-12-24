@@ -16,6 +16,26 @@ def test_terminal_cleaning_removes_every_control_character():
     assert clean_for_terminal(controls + "\u200b") == "\t\n"
 
 
+def test_terminal_cleaning_removes_bidirectional_controls():
+    bidi = "".join(map(chr, [*range(0x202A, 0x202F), *range(0x2066, 0x206A)]))
+    assert clean_for_terminal("a\u202eb" + bidi) == "ab"
+    assert outgoing("@\u202ebob") == "@\u200bbob"
+
+
+@pytest.mark.parametrize("text,safe", [
+    ("&#64;bob", "&\u200b#\u200b64;bob"), ("&#x40;bob", "&\u200b#x40;bob"),
+    ("&commat;bob", "&\u200bcommat;bob"), ("&num;12", "&\u200bnum;12"),
+    ("GH-12", "GH-\u200b12"), ("gh-3 Gh-4", "gh-\u200b3 Gh-\u200b4"), ("GH-x", "GH-x"),
+])
+def test_defuse_entities_and_gh_links(text, safe):
+    assert defuse(text) == safe and defuse(safe) == safe
+
+
+def test_ampersands_survive_a_round_trip():
+    text = "a && b, AT&T, &mut x"
+    assert clean_for_terminal(outgoing(text)) == text
+
+
 def test_defuse():
     assert defuse("ask @octocat about #12, see https://GitHub.com/o/r/issues/3; # heading, C# is fine") == \
         "ask @\u200boctocat about #\u200b12, see https://GitHub.com\u200b/o/r/issues/3; # heading, C# is fine"
@@ -41,7 +61,7 @@ def test_outgoing_is_stable_and_reversible_for_reading():
     assert outgoing(outgoing(code)) == outgoing(code) and clean_for_terminal(outgoing(code)) == code
 
 
-@pytest.mark.parametrize("char", ["a", "@", "#", "g", "\x00", "\u200b"])
+@pytest.mark.parametrize("char", ["a", "@", "#", "g", "&", "\x00", "\u200b", "\u202e"])
 def test_long_input_is_fast(char):
     text = char * 200_000
     start = time.perf_counter()

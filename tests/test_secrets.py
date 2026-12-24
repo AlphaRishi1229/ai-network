@@ -23,6 +23,9 @@ from ainet.secrets import find_secrets
     # an earlier name must not swallow the assignment that follows it
     ("token=mysecretpassword: abc12345xyz", "assignment"),
     ("password=" + "a1"*300, "assignment"),
+    ("sk-ant-api03-Ab1_cd2-" + "x"*30, "api-key"), ('key="sk-' + "a"*30 + '"', "api-key"),
+    ("password = hunter2hunter2.", "assignment"), ("password = hunter2hunter2. Then log in.", "assignment"),
+    ('token := "abc12345defg"', "assignment"),
 ])
 def test_patterns(text, name): assert name in find_secrets(text)
 
@@ -37,6 +40,8 @@ def test_patterns(text, name): assert name in find_secrets(text)
     # one short of each minimum
     "sk-" + "a"*19, "ghp_" + "a"*35, "github_pat_" + "a"*19, "AKIA" + "A"*15, "password = abc1234",
     "-----BEGIN PUBLIC KEY-----",
+    "task-specific-instruction-tuning", "risk-based-authentication-flow",
+    "token = response2._json", "secret = config_v2.2fa",
 ])
 def test_ordinary_text_and_code_are_not_flagged(text): assert find_secrets(text) == []
 
