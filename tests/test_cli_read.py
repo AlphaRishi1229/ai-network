@@ -1,5 +1,7 @@
 import re
+import sqlite3
 import tomllib
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from unicodedata import east_asian_width
@@ -272,7 +274,7 @@ def test_github_failure_is_one_line_and_exit_1(env, method):
     assert env.run("check", "1") == 1 and env.err().count("\n") == 1
 
 
-@pytest.mark.parametrize("error", [GitHubError, ModelUnavailable, ConfigError])
+@pytest.mark.parametrize("error", [GitHubError, ModelUnavailable, ConfigError, sqlite3.OperationalError])
 def test_each_error_from_a_command_is_one_clean_line(env, monkeypatch, error):
     def fail(ctx, args):
         raise error("first\nsecond\x1b[2J\r\n")
@@ -280,6 +282,15 @@ def test_each_error_from_a_command_is_one_clean_line(env, monkeypatch, error):
     monkeypatch.setitem(cli.COMMANDS, "boom", (fail, "fails", []))
     assert env.run("boom") == 1
     assert env.err() == "ainet: first second[2J\n"
+
+
+@pytest.mark.parametrize("broken", ["not a database", "no folder"])
+def test_a_database_that_cannot_be_opened_is_one_line(cfg, tmp_path, capsys, broken):
+    (tmp_path / "file").write_text("x" * 200)
+    path = tmp_path / "file" if broken == "not a database" else tmp_path / "file" / "sub" / "library.db"
+    assert cli.main(["sync"], cfg=replace(cfg, db_path=path)) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("ainet: ") and err.count("\n") == 1
 
 
 def test_config_error_is_one_line(tmp_path, monkeypatch, capsys):

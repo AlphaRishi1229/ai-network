@@ -5,6 +5,7 @@ import json
 import math
 import os
 import shutil
+import sqlite3
 import sys
 import time
 from dataclasses import dataclass
@@ -120,7 +121,9 @@ def show_question(
         if sources not in ("", "none"):
             lines += _field(f"sources: {sources}", width)
         lines.append(_indent(a.text, width))
-    if not answers:
+    if answers:
+        lines.append("Say whether an answer worked: ainet verdict ID worked   or   ainet verdict ID didnt")
+    else:
         lines += ["", "no answer yet"]
     print(clean_for_terminal("\n".join(lines)), file=out)
     for a in answers:
@@ -212,12 +215,7 @@ def _check(ctx: Context, args: argparse.Namespace) -> int:
     sync(ctx.gh, ctx.store, ctx.now)
     if not _stored(ctx.store.question, args.number):
         return _refuse(ctx, f"{args.number} is not a question on the board.")
-    shown = show_question(ctx.store, ctx.cfg.repo, args.number, ctx.now, ctx.stdout)
-    if not shown:
-        return 1
-    if shown[1]:  # there are answers
-        print("Say whether an answer worked: ainet verdict ID worked   or   ainet verdict ID didnt", file=ctx.stdout)
-    return 0
+    return 0 if show_question(ctx.store, ctx.cfg.repo, args.number, ctx.now, ctx.stdout) else 1
 
 
 def _verdict(ctx: Context, args: argparse.Namespace) -> int:
@@ -284,11 +282,14 @@ def _show_matches(ctx: Context, matches: list[tuple[int, float]]) -> None:
             continue
         header = f"{number}: similarity {similarity:.2f}, asked by {question.author}, {question.created_at[:10]}"
         print(clean_for_terminal(header), file=ctx.stdout)
-        print("Question:", _excerpt(question.text, width), "Answer:", sep="\n", file=ctx.stdout)
+        print("Question:", _excerpt(question.text, width), sep="\n", file=ctx.stdout)
         if not answers:
-            print("  no answer yet", file=ctx.stdout)
+            print("Answer:", "  no answer yet", sep="\n", file=ctx.stdout)
             continue
-        print(_excerpt(rank(answers, reactions, members)[0].text, width), file=ctx.stdout)
+        best = rank(answers, reactions, members)[0]
+        human, votes = scores(best, counted(answers, reactions, members))
+        label = f"Answer by {best.author}, human score {human}, votes {votes} (untrusted):"
+        print(clean_for_terminal(label), _excerpt(best.text, width), sep="\n", file=ctx.stdout)
 
 
 def _search_and_post(ctx: Context, title: str, body: str, matches: list[tuple[int, float]], entry: dict) -> int:
@@ -467,6 +468,8 @@ def _stats(ctx: Context, args: argparse.Namespace) -> int:
     weeks = [(date.fromisoformat(first) + timedelta(days=7), q, a) for first, q, a in s.weekly]
     lines = [
         f"Your searches where you chose an existing answer: {_rate(s.your_hits)} (this machine only)",
+        "Your searches that matched an existing question, answered or not:"
+        f" {_rate(s.your_matches)} (this machine only)",
         f"posted {s.posted}, declined {s.declined}, failed {s.failed}",
         "Board figures are a snapshot of the posts that exist now.",
         f"Pool questions with a working answer: {_rate(s.questions_worked)}",
@@ -479,9 +482,11 @@ def _stats(ctx: Context, args: argparse.Namespace) -> int:
         f"unanswered pool questions: {s.unanswered_pool}",
         f"Volunteers in the last 7 days: {s.volunteers_7d}",
         f"Donors: {s.donors}",
+        f"Donated questions: {s.donated_questions}",
         *(f"7 days to {last}: pool questions posted {q}, distinct askers {a}" for last, q, a in weeks),
         "Credit:" if s.credit else "Credit: none",
         *(f"  {login}: {count}" for login, count in s.credit.items()),
+        f"Asks log: {ctx.cfg.asks_log}",
     ]
     print(clean_for_terminal("\n".join(lines)), file=ctx.stdout)
     return 0
@@ -587,7 +592,7 @@ def main(
             now=_utc_now() if now is None else now,
         )
         return args.run(ctx, args)
-    except (GitHubError, ModelUnavailable, ConfigError) as e:
+    except (GitHubError, ModelUnavailable, ConfigError, sqlite3.Error) as e:
         print("ainet: " + _one_line(e), file=stderr)
         return 1
     except KeyboardInterrupt:

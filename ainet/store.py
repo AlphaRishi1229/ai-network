@@ -69,7 +69,10 @@ def _answer(row: tuple) -> Answer:
 
 class Store:
     def __init__(self, path: Path | str):
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        try:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        except OSError as e:  # an unwritable home folder is a database problem like any other
+            raise sqlite3.OperationalError(f"cannot create the folder for {path}: {e.strerror}") from e
         self.db = sqlite3.connect(path)
         self.db.executescript(_SCHEMA)
 

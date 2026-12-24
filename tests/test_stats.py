@@ -43,6 +43,7 @@ def test_stats_figures(store, tmp_path):
     assert (s.questions_worked, s.judged_of_answered, s.pool_answers_worked) == ((1, 1), (1, 2), (1, 1))
     assert (s.donated_answers_worked, s.agreement, s.unanswered_pool) == ((1, 1), (1, 1), 1)
     assert (s.median_minutes, s.volunteers_7d, s.donors, s.credit) == (40, 2, 2, {"ann": 1})
+    assert (s.donated_questions, s.your_matches) == (2, (2, 3))
 
 
 def test_weekly_figures(store, tmp_path):
@@ -200,6 +201,7 @@ def test_stats_syncs_first_and_prints_every_figure(env):
     assert env.run("stats") == 0
     assert env.out() == (
         "Your searches where you chose an existing answer: 1/2 (this machine only)\n"
+        "Your searches that matched an existing question, answered or not: 1/2 (this machine only)\n"
         "posted 1, declined 0, failed 0\n"
         "Board figures are a snapshot of the posts that exist now.\n"
         "Pool questions with a working answer: 1/1\n"
@@ -212,12 +214,14 @@ def test_stats_syncs_first_and_prints_every_figure(env):
         "unanswered pool questions: 1\n"
         "Volunteers in the last 7 days: 2\n"
         "Donors: 1\n"
+        "Donated questions: 1\n"
         "7 days to 2026-12-24: pool questions posted 2, distinct askers 1\n"
         "7 days to 2026-12-17: pool questions posted 0, distinct askers 0\n"
         "7 days to 2026-12-10: pool questions posted 0, distinct askers 0\n"
         "7 days to 2026-12-03: pool questions posted 0, distinct askers 0\n"
         "Credit:\n"
         "  dan: 1\n"
+        f"Asks log: {env.cfg.asks_log}\n"
     )
     assert env.post.calls == [] and env.gh.created == [] and env.gh.posted_comments == []
     assert env.gh.reactions_made == []
@@ -238,3 +242,32 @@ def test_the_repeat_rate_leaves_out_own_questions_and_searches_that_did_not_end(
     )
     s = compute_stats(store, log, MEMBERS, now=NOW)
     assert (s.your_hits, s.posted, s.declined, s.failed) == ((2, 3), 1, 1, 1)
+
+
+def test_donated_questions_are_counted_apart_from_donors(store, tmp_path):
+    for number in (1, 2):
+        add_q(store, number, donated=True)  # both by ann
+        add_a(store, number * 100, number, author="ann", donated=True)
+        add_a(store, number * 100 + 1, number, author="ann", donated=True)  # two answers, one question
+    add_q(store, 3, donated=True)  # the answer never arrived
+    add_q(store, 4, donated=True)
+    add_a(store, 400, 4, author="bob", donated=True)  # not the asker's
+    add_q(store, 5)
+    add_a(store, 500, 5, author="ann", donated=True)  # not a donated question
+    s = stats(store, tmp_path)
+    assert (s.donated_questions, s.donors) == (2, 1)
+
+
+def test_a_match_counts_as_a_repeat_whether_or_not_it_was_answered(store, tmp_path):
+    log = write_log(
+        tmp_path, entry("matched", False), entry("matched", False), entry("matched", True),
+        entry("matched", False) | {"own": True}, entry("posted"), entry("declined"), entry("failed"),
+    )
+    s = compute_stats(store, log, MEMBERS, now=NOW)
+    assert (s.your_hits, s.your_matches) == ((1, 4), (3, 4))
+
+
+def test_stats_ends_with_where_the_log_is_even_with_no_credit(env):
+    assert env.run("stats") == 0
+    assert env.out().endswith(f"Credit: none\nAsks log: {env.cfg.asks_log}\n")
+    assert "answered or not: n/a (this machine only)\n" in env.out()

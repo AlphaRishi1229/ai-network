@@ -213,7 +213,7 @@ def test_matches_are_listed_with_their_best_answer(env):
     env.post.set_all_vectors_equal(); env.stdin("n\n")
     env.run("ask", "new question")
     out = env.out()
-    assert "7: similarity 1.00, asked by ann, 2026-12-23\nQuestion:\n  same\nAnswer:\n  best[2J\n  2\n  3\n  ...\n" in out
+    assert "7: similarity 1.00, asked by ann, 2026-12-23\nQuestion:\n  same\nAnswer by cat, human score 1, votes 0 (untrusted):\n  best[2J\n  2\n  3\n  ...\n" in out
     assert "answer by bob" not in out
     assert "8: similarity 1.00, asked by dan, 2026-12-23\nQuestion:\n  same\nAnswer:\n  no answer yet\n" in out
     assert "Use one of these? [number / n]" in out
@@ -464,3 +464,24 @@ def test_a_torn_last_line_does_not_hide_the_next_one(env, torn):
     assert lines[0] == torn and json.loads(lines[1])["outcome"] == "posted" and lines[2:] == [""]
     env.run("stats")
     assert "posted 1, " in env.out()
+
+
+def test_a_listed_answer_that_people_marked_down_says_so(env):
+    env.question(7, text="same", answer_authors=["bob"])
+    env.gh.add_reaction(701, "dan", "-1")
+    env.gh.add_reaction(701, "eve", "-1")
+    env.gh.add_reaction(701, "cat", "rocket")
+    env.gh.add_reaction(701, "bob", "+1")  # the author's own does not count
+    env.stdin("n", "n")
+    env.run("ask", "same")
+    assert "Answer by bob, human score -2, votes 1 (untrusted):\n  answer by bob\n" in _listing(env)
+
+
+@pytest.mark.parametrize("answers, shown", [(0, 0), (2, 1)])
+def test_a_chosen_match_says_how_to_give_a_verdict_once_it_has_answers(env, answers, shown):
+    env.question(7, text="same", answers=answers)
+    env.stdin("7")
+    env.run("ask", "same")
+    after = env.out().partition("Use one of these?")[2]
+    hint = "Say whether an answer worked: ainet verdict ID worked   or   ainet verdict ID didnt\n"
+    assert after.count(hint) == shown and after.endswith(hint if answers else "no answer yet\n")

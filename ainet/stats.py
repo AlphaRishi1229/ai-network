@@ -18,6 +18,7 @@ class Stats:
     """Rates are (n, d) pairs; d may be 0. An answer someone judged has a counted "+1" or "-1"."""
 
     your_hits: tuple[int, int]
+    your_matches: tuple[int, int]  # as `your_hits`, but a match with no answer yet counts too
     posted: int
     declined: int
     failed: int
@@ -30,6 +31,7 @@ class Stats:
     unanswered_pool: int
     volunteers_7d: int
     donors: int
+    donated_questions: int  # those holding their author's donated answer
     weekly: list[tuple[str, int, int]]  # (first day, pool questions, askers), most recent first
     credit: dict[str, int]  # highest first
 
@@ -77,7 +79,7 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
 
     worked, agreed, minutes = [], [], []
     pool_verdicts, donated_verdicts = [], []  # whether each judged answer worked
-    answered = unanswered = 0
+    answered = unanswered = donations = 0
     volunteers, donors, credit = set(), set(), Counter()
     weeks = [[] for _ in range(4)]  # the askers of each week's pool questions
 
@@ -88,6 +90,7 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
             # A donated answer is one on its author's own donated question; any other marked donated counts nowhere.
             own = [a for a in here if a.donated and a.author == q.author]
             donors.update(a.author for a in own)
+            donations += bool(own)
             for a, useful in _verdicts(own, got, members):
                 donated_verdicts.append(useful)
                 if useful:
@@ -117,6 +120,7 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
     told = [x for x in agreed if x is not None]
     return Stats(
         your_hits=(sum(e["outcome"] == "matched" and e["answered"] for e in searches), len(searches)),
+        your_matches=(sum(e["outcome"] == "matched" for e in searches), len(searches)),
         posted=outcomes["posted"],
         declined=outcomes["declined"],
         failed=outcomes["failed"],
@@ -129,6 +133,7 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
         unanswered_pool=unanswered,
         volunteers_7d=len(volunteers),
         donors=len(donors),
+        donated_questions=donations,
         weekly=[((at - _WEEK * (i + 1)).date().isoformat(), len(w), len(set(w))) for i, w in enumerate(weeks)],
         credit=dict(sorted(credit.items(), key=lambda item: (-item[1], item[0]))),
     )
