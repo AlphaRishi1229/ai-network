@@ -10,7 +10,7 @@ import ainet.llm
 from ainet.config import Config
 from ainet.llm import (
     CONTEXT_TOKENS, MAX_QUESTION_CHARS, MAX_REFERENCE_CHARS, MAX_REFERENCES,
-    ModelUnavailable, build_opener, default_post, embed, generate, generate_reply,
+    ModelUnavailable, build_opener, default_post, embed, generate, generate_reply, list_models,
 )
 
 
@@ -141,3 +141,54 @@ def test_an_empty_model_name_is_never_sent(fake_post, call):
     with pytest.raises(ModelUnavailable, match="Run ainet setup") as caught:
         call("p", Config(repo="o/r"), post=fake_post)
     assert caught.value.server_level and not fake_post.calls
+
+
+def test_list_models_gives_each_name_and_its_capabilities(fake_post, cfg):
+    fake_post.reply({"models": [
+        {"name": "gemma4:12b", "size": 1, "capabilities": ["completion", "vision"]},
+        {"name": "old:latest"},
+    ]})
+    assert list_models(cfg, post=fake_post) == [("gemma4:12b", ["completion", "vision"]), ("old:latest", None)]
+    assert fake_post.calls == [(cfg.ollama_url + "/api/tags", None, 5)]
+
+
+def test_list_models_may_find_none(fake_post, cfg):
+    fake_post.reply({"models": []})
+    assert list_models(cfg, post=fake_post) == []
+
+
+@pytest.mark.parametrize("exc,kind", [
+    (ConnectionRefusedError(), "unreachable"), (urllib.error.URLError("down"), "unreachable"),
+    (TimeoutError(), "timeout"), (urllib.error.URLError(TimeoutError()), "timeout"),
+    (urllib.error.HTTPError("u", 404, "Not Found", {}, None), "http"),
+    (urllib.error.HTTPError("u", 500, "Server Error", {}, None), "http"),
+    (json.JSONDecodeError("no", "<html>", 0), "malformed"),
+])
+def test_a_failure_to_list_models_is_model_unavailable(cfg, exc, kind):
+    with pytest.raises(ModelUnavailable) as caught:
+        list_models(cfg, post=raising(exc))
+    assert caught.value.kind == kind
+
+
+@pytest.mark.parametrize("reply", [
+    [], {}, {"models": None}, {"models": {}}, {"models": ["m"]}, {"models": [{}]}, {"models": [{"name": 1}]},
+    {"models": [{"name": "m", "capabilities": "completion"}]},
+])
+def test_a_models_reply_of_another_shape_is_malformed(cfg, fake_post, reply):
+    fake_post.reply(reply)
+    with pytest.raises(ModelUnavailable, match="unexpected reply") as caught:
+        list_models(cfg, post=fake_post)
+    assert caught.value.kind == "malformed"
+
+
+def test_models_are_listed_with_a_get_through_that_opener(monkeypatch, cfg):
+    sent = []
+
+    class Opener:
+        def open(self, request, timeout):
+            sent.append((request.full_url, request.get_method(), request.data, timeout))
+            return io.BytesIO(b'{"models": []}')
+
+    monkeypatch.setattr(ainet.llm, "build_opener", Opener)
+    assert list_models(cfg) == []
+    assert sent == [("http://127.0.0.1:11434/api/tags", "GET", None, 5)]
