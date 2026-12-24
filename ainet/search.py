@@ -37,8 +37,8 @@ def nearest(
 def index_missing(store: Store, cfg: Config, post=default_post, failed: set[int] | None = None) -> int:
     """Embed the questions that are new or edited since they were last embedded. Return how many.
 
-    Those in `failed` are not tried. A question the server returns no vector for loses its old one and is added to
-    `failed`, and a timeout is then raised. A server that is unreachable or lacks the model is raised at once.
+    Those in `failed` are not tried. The first failure of the model server is raised. Unless the server is
+    unreachable or lacks the model, the question it failed on first loses its old vector and is added to `failed`.
     """
     count = 0
     for q in store.questions():
@@ -50,14 +50,11 @@ def index_missing(store: Store, cfg: Config, post=default_post, failed: set[int]
         try:
             vec = embed(q.text[:MAX_QUESTION_CHARS], cfg, post)
         except ModelUnavailable as e:
-            if e.kind in ("unreachable", "missing-model"):
-                raise
-            store.delete_embedding(q.number, cfg.embed_model)
-            if failed is not None:
-                failed.add(q.number)
-            if e.kind == "timeout":
-                raise
-            continue
+            if e.kind not in ("unreachable", "missing-model"):
+                store.delete_embedding(q.number, cfg.embed_model)
+                if failed is not None:
+                    failed.add(q.number)
+            raise
         store.set_embedding(q.number, cfg.embed_model, digest, vec)
         count += 1
     return count

@@ -76,9 +76,10 @@ def test_removing_answered_questions_does_not_restore_the_allowance(env):
 def test_a_failed_generation_counts_against_the_cap(env):
     env.question(1, author="ann")
     env.question(2, author="ann")
-    env.post.fail_generate_once(server_error())  # the cycle goes on, so only the cap stops the second question
+    env.post.fail_generate_once(server_error())
     args = env.args | {"cfg": replace(env.cfg, daily_cap_per_asker=1)}
-    assert [a.question for a in serve_once(**args)] == [1] and len(env.post.prompts) == 1
+    assert [a.question for a in serve_once(**args)] == [1]
+    assert serve_once(**args) == [] and len(env.post.prompts) == 1  # question 2 is not cooling, only over the cap
 
 
 def test_serve_only_and_cooling(env):
@@ -278,12 +279,12 @@ def test_never_creates_a_question(env):
     assert env.gh.created == [] and not any(c[0] == "create_question" for c in env.gh.calls)
 
 
-def test_model_failure_on_one_question_does_not_stop_the_rest(env):
-    env.question(1, author="ann")
-    env.question(2, author="bob")
-    env.post.fail_generate_once(ModelUnavailable("HTTP 500", "http"))
-    kinds = [(a.kind, a.question) for a in serve_once(**env.args)]
-    assert kinds == [("error", 1), ("answered", 2)] and env.args["state"].retry_after == {1: NOW_PLUS_6H}
+def test_one_bad_question_delays_the_others_by_one_cycle_only(env):
+    for n, who in enumerate(["ann", "bob", "cat"], 1):
+        env.question(n, author=who)
+    env.post.fail_generate_once(server_error())
+    assert [(a.kind, a.question) for a in cycle(env)] == [("error", 1)]
+    assert answered(cycle(env)) == [2, 3] and env.args["state"].retry_after == {1: NOW_PLUS_6H}
 
 
 def test_model_failure_while_indexing_ends_the_cycle(env):
@@ -293,25 +294,24 @@ def test_model_failure_while_indexing_ends_the_cycle(env):
     assert env.post.prompts == [] and env.args["state"].retry_after == {}
 
 
-@pytest.mark.parametrize("failure, cooled", [
-    (ConnectionRefusedError(), [1]), (TimeoutError(), [1, 3]),
-])
-def test_questions_that_failed_to_embed_are_cooled_even_if_indexing_then_stops(env, failure, cooled):
-    env.question(1, author="ann")
-    env.question(2, author="bob")
-    env.question(3, author="cat")
+def test_a_server_that_fails_every_embed_cools_one_question_a_cycle(env):
+    for n, who in enumerate(["ann", "bob", "cat"], 1):
+        env.question(n, author=who)
+        env.store.set_embedding(n, env.cfg.embed_model, "old-hash", [1.0])
+    sent = []
 
     def post(url, payload, timeout):
-        if payload.get("input") == "question 1":
-            raise server_error()
-        if payload.get("input") == "question 3":
-            raise failure
-        return env.post(url, payload, timeout)
+        sent.append(payload["input"])
+        raise server_error()
 
-    actions = serve_once(**(env.args | {"post": post}))
-    assert [(a.kind, a.question) for a in actions] == [("error", n) for n in [*cooled, 0]]
-    assert [a.detail for a in actions[:-1]] == ["could not be embedded; will be retried later"] * len(cooled)
-    assert env.args["state"].retry_after == dict.fromkeys(cooled, NOW_PLUS_6H) and env.post.prompts == []
+    args = env.args | {"post": post}
+    for n in (1, 2, 3):
+        actions = serve_once(**args)
+        assert [(a.kind, a.question) for a in actions] == [("error", n), ("error", 0)]
+        assert actions[0].detail == "could not be embedded; will be retried later" and "HTTP 500" in actions[1].detail
+        assert sorted(env.store.embeddings(env.cfg.embed_model)) == [1, 2, 3][n:]  # only its own stale vector
+    assert serve_once(**args) == [] and sent == ["question 1", "question 2", "question 3"]
+    assert answered(cycle(env, now=LATER)) == [1, 2, 3]
 
 
 def test_serve_state_is_three_empty_maps_and_the_cooldown_is_six_hours():
@@ -332,26 +332,30 @@ def test_a_failed_question_waits_six_hours_then_is_tried_again(env):
     assert [a.kind for a in cycle(env, now=LATER)] == ["answered"]                    # healed without a restart
 
 
-@pytest.mark.parametrize("kind,ends_cycle,cools,refunds", [
-    ("unreachable", True, False, True), ("missing-model", True, False, True),
-    ("timeout", True, True, False), ("http", False, True, False), ("malformed", False, True, False),
+@pytest.mark.parametrize("kind,cools,refunds", [
+    ("unreachable", False, True), ("missing-model", False, True),
+    ("timeout", True, False), ("http", True, False), ("malformed", True, False),
 ])
-def test_generate_failure_policy(env, kind, ends_cycle, cools, refunds):
+def test_generate_failure_policy(env, kind, cools, refunds):
     env.question(1, author="ann"); env.question(2, author="bob")
     env.post.fail_generate_once(ModelUnavailable("x", kind=kind))
     actions = cycle(env); state = env.args["state"]
-    assert (2 not in [a.question for a in actions if a.kind == "answered"]) is ends_cycle
+    assert answered(actions) == [] and len(env.post.prompts) == 1  # every server failure ends the cycle
     assert (1 in state.retry_after) is cools and (state.spent.get("ann", []) == []) is refunds
-    assert [a.question for a in actions if a.kind == "error"] == [0 if kind in ("unreachable", "missing-model") else 1]
+    assert [(a.kind, a.question) for a in actions] == [("error", 1 if cools else 0)]
 
 
-def test_a_hung_server_costs_one_wait_per_cycle_and_heals(env):
-    for n in (1, 2, 3): env.question(n, author=["ann", "bob", "cat"][n - 1])
-    env.post.fail_every_generate(ModelUnavailable("x", kind="timeout"))
-    assert len(env.post.prompts) == 0 and cycle(env) and len(env.post.prompts) == 1
-    cycle(env); cycle(env); assert len(env.post.prompts) == 3                         # one question per cycle, never the same one twice
+@pytest.mark.parametrize("kind", ["timeout", "http", "malformed"])
+def test_a_failing_server_costs_one_generation_a_cycle_and_heals(env, kind):
+    for n, who in enumerate(["ann", "bob", "cat"], 1):
+        env.question(n, author=who)
+    env.post.fail_every_generate(ModelUnavailable("x", kind=kind))
+    for n in (1, 2, 3):
+        assert [a.question for a in cycle(env)] == [n] and len(env.post.prompts) == n
+        assert sum(map(len, env.args["state"].spent.values())) == n
+    assert cycle(env) == [] and cycle(env, now=NOW_PLUS_5H59) == [] and len(env.post.prompts) == 3
     env.post.stop_failing()
-    assert sorted(a.question for a in cycle(env, now=LATER) if a.kind == "answered") == [1, 2, 3]
+    assert answered(cycle(env, now=LATER)) == [1, 2, 3]
 
 
 @pytest.mark.parametrize("failure", [
@@ -383,12 +387,12 @@ def test_reread_skip_and_github_refusal_cool_the_question(env):
     cycle(env); assert set(env.args["state"].retry_after) == {1, 2}
 
 
-def test_serve_reports_and_cools_unembeddable_questions_without_stopping(env):
+def test_an_unembeddable_question_is_cooled_and_the_next_cycle_reaches_the_others(env):
     env.question(1, author="ann"); env.question(2, author="bob"); env.post.fail_once(ModelUnavailable("x", kind="http"))
-    actions = cycle(env)
-    assert [(a.kind, a.question) for a in actions] == [("error", 1), ("answered", 2)] and 1 in env.args["state"].retry_after
-    assert len([c for c in env.post.calls if c[0].endswith("/api/embed")]) == 2 and cycle(env) == []     # not embedded again while cooling
-    assert len([c for c in env.post.calls if c[0].endswith("/api/embed")]) == 2       # counted after that cycle too
+    embeds = lambda: sum(url.endswith("/api/embed") for url, _, _ in env.post.calls)
+    assert [(a.kind, a.question) for a in cycle(env)] == [("error", 1), ("error", 0)] and embeds() == 1
+    assert answered(cycle(env)) == [2] and embeds() == 2  # question 1 is not embedded again while cooling
+    assert cycle(env) == [] and embeds() == 2
 
 
 @pytest.mark.parametrize("call", ["viewer", "list_questions"])

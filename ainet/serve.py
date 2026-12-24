@@ -44,12 +44,6 @@ def _cool(state: ServeState, number: int, now: str) -> None:
     state.retry_after[number] = until.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _failure_policy(error: ModelUnavailable) -> tuple[bool, bool, bool]:
-    """For a failed generation: whether to cool the question, end the cycle and refund the asker."""
-    server_gone = error.kind in ("unreachable", "missing-model")  # no fault of the question's
-    return not server_gone, not error.per_input, server_gone
-
-
 def _under_cap(state: ServeState, cfg: Config, author: str, now: str) -> bool:
     """Whether another generation may be spent on this author. Forgets the ones more than a day old."""
     cutoff = datetime.fromisoformat(now) - timedelta(days=1)
@@ -165,15 +159,13 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
         try:
             reply = generate(prompt, cfg, post)
         except ModelUnavailable as e:
-            cool, end, refund = _failure_policy(e)
-            if refund:
+            if e.kind in ("unreachable", "missing-model"):  # no fault of the question's
                 state.spent[q.author].pop()  # the entry appended just above
-            if cool:
+                actions.append(Action("error", 0, str(e)))
+            else:
                 _cool(state, q.number, now)
-            actions.append(Action("error", q.number if cool else 0, str(e)))
-            if end:
-                break
-            continue
+                actions.append(Action("error", q.number, str(e)))
+            break  # any failure of the model server ends the cycle
         body, refusal = _checked(reply, cfg.answer_model)
         if refusal:
             _cool(state, q.number, now)

@@ -89,6 +89,11 @@ def test_model_down_is_one_line_and_exit_1(env):
     env.post.fail_once(ModelUnavailable("start Ollama")); assert env.run("ask", "anything") == 1 and env.err().count("\n") == 1
 
 
+def test_a_question_that_cannot_be_embedded_stops_ask(env):
+    env.question(1); env.post.fail_once(ModelUnavailable("HTTP 500", "http")); env.stdin("y\n")
+    assert env.run("ask", "anything") == 1 and env.err() == "ainet: HTTP 500\n" and env.gh.created == []
+
+
 def test_preview_shows_exactly_what_is_posted_and_as_whom(env):
     env.stdin("y\n"); env.run("ask", "  ping @bob about #3  ")
     title, body = env.gh.created[0]
