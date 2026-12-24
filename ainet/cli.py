@@ -471,6 +471,8 @@ def _stats(ctx: Context, args: argparse.Namespace) -> int:
         "Board figures are a snapshot of the posts that exist now.",
         f"Pool questions with a working answer: {_rate(s.questions_worked)}",
         f"judged {judged} of {answered} answered pool questions",
+        "Pool questions by type (worked: of those someone judged):" if s.by_type else "Pool questions by type: none",
+        *(f"  {kind}: asked {count}, worked {_rate(worked)}" for kind, (count, worked) in s.by_type.items()),
         f"Pool answers marked worked (of pool answers someone judged): {_rate(s.pool_answers_worked)}",
         f"Donated answers marked worked (of donated answers someone judged): {_rate(s.donated_answers_worked)}",
         "Model votes agreeing with people (questions where someone marked an answer as working"

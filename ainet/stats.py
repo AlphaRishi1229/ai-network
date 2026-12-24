@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from statistics import median
 
+from ainet.format import QUESTION_TYPES
 from ainet.rank import agreement, counted, question_worked, scores
 from ainet.store import Answer, Reaction, Store
 
@@ -23,6 +24,7 @@ class Stats:
     declined: int
     failed: int
     questions_worked: tuple[int, int]
+    by_type: dict[str, tuple[int, tuple[int, int]]]  # type -> (pool questions, its share of `questions_worked`)
     judged_of_answered: tuple[int, int]
     pool_answers_worked: tuple[int, int]  # of the pool answers someone judged
     donated_answers_worked: tuple[int, int]  # of the donated answers someone judged
@@ -82,6 +84,7 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
     answered = unanswered = donations = 0
     volunteers, donors, credit = set(), set(), Counter()
     weeks = [[] for _ in range(4)]  # the askers of each week's pool questions
+    kinds = defaultdict(list)  # type -> `question_worked` of each of its pool questions
 
     for q in store.questions():
         here, got = answers[q.number], reactions[q.number]
@@ -101,6 +104,8 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
         if week < len(weeks):
             weeks[week].append(q.author)
         pool = [a for a in here if not a.donated]
+        verdict = question_worked(pool, got, members)  # None also when nobody has answered
+        kinds[q.qtype].append(verdict)
         if not pool:
             unanswered += 1
             continue
@@ -109,7 +114,7 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
         minutes.append(max((first - datetime.fromisoformat(q.created_at)).total_seconds() / 60, 0))
         volunteers.update(a.author for a in pool if age(a.created_at) < _WEEK)
         agreed.append(agreement(pool, got, members))
-        worked.append(question_worked(pool, got, members))
+        worked.append(verdict)
         pool_verdicts += [useful for _, useful in _verdicts(pool, got, members)]
 
     log = _log_entries(asks_log)
@@ -118,6 +123,10 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
     searches = [e for e in log if e["outcome"] in ("matched", "posted") and e.get("own") is not True]
     judged = [w for w in worked if w is not None]
     told = [x for x in agreed if x is not None]
+    by_type = {
+        kind: (len(said), (sum(w is True for w in said), sum(w is not None for w in said)))
+        for kind in QUESTION_TYPES if (said := kinds.get(kind))
+    }
     return Stats(
         your_hits=(sum(e["outcome"] == "matched" and e["answered"] for e in searches), len(searches)),
         your_matches=(sum(e["outcome"] == "matched" for e in searches), len(searches)),
@@ -125,6 +134,7 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
         declined=outcomes["declined"],
         failed=outcomes["failed"],
         questions_worked=(sum(judged), len(judged)),
+        by_type=by_type,
         judged_of_answered=(len(judged), answered),
         pool_answers_worked=(sum(pool_verdicts), len(pool_verdicts)),
         donated_answers_worked=(sum(donated_verdicts), len(donated_verdicts)),
