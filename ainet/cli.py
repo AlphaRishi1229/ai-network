@@ -16,7 +16,7 @@ from unicodedata import east_asian_width
 from ainet.config import Config, ConfigError, load_config
 from ainet.format import PostError, parse_post, render_answer, render_question, title_for
 from ainet.gh import GitHub, GitHubError
-from ainet.llm import MAX_QUESTION_CHARS, ModelUnavailable, default_post, embed
+from ainet.llm import MAX_QUESTION_CHARS, ModelUnavailable, default_post, embed, generate
 from ainet.rank import counted, rank, scores
 from ainet.search import index_missing, nearest
 from ainet.secrets import find_secrets
@@ -472,7 +472,9 @@ def _serve(ctx: Context, args: argparse.Namespace) -> int:
     viewer = ctx.gh.viewer()
     if viewer not in ctx.gh.get_members():
         return _refuse(ctx, "You are not on the members list, so your answers would not count.")
-    embed("ainet", ctx.cfg, ctx.post)  # a broken set-up shows now, not as a line in every cycle
+    # A broken set-up shows now, not as a line in every cycle: both models are tried once.
+    embed("ainet", ctx.cfg, ctx.post)
+    generate("Reply with the single word: ok", ctx.cfg, ctx.post)
     if args.once:
         actions = serve_once(ctx.gh, ctx.store, ctx.cfg, ctx.post, ctx.now, ServeState())
         print_actions(actions, ctx.now, ctx.stdout)

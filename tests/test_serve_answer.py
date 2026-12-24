@@ -107,7 +107,9 @@ def test_the_reread_happens_after_the_model_and_just_before_posting(env):
     env.gh.on_list_comments(1, lambda: prompts_at_reread.append(len(env.post.prompts)))
     actions = serve_once(**env.args)
     assert prompts_at_reread == [1]
-    assert [c[:2] for c in env.gh.calls[-3:]] == [("list_comments", 1), ("get_question", 1), ("create_comment", 1)]
+    assert [c[:2] for c in env.gh.calls[-4:]] == [
+        ("list_comments", 1), ("get_question", 1), ("get_members",), ("create_comment", 1),
+    ]
     assert actions == [Action("answered", 1, "")]
 
 
@@ -519,3 +521,29 @@ def test_a_cut_off_answer_with_no_text_is_still_empty(env):
     env.question(1, author="ann")
     env.post.reply_text("\u200b ", cut_off=True)
     assert cycle(env) == [Action("error", 1, "empty answer")] and env.gh.posted_comments == []
+
+
+def test_three_member_answers_block_another(env):
+    env.question(1, author="ann", answers=3)
+    env.question(2, author="ann", answers=2)
+    env.question(3, author="ann", answers=2)
+    env.gh.on_list_comments(3, lambda: env.gh.add_comment(3, 399, "zed", render_answer("z", "m", [], False)))
+    assert answered(serve_once(**env.args)) == [2] and [c.issue for c in env.gh.posted_comments] == [2]
+
+
+@pytest.mark.parametrize("gone, reason", [
+    ("me", "you are no longer on the members list"),
+    ("ann", "ann is no longer on the members list"),
+])
+def test_membership_is_checked_again_just_before_posting(env, gone, reason):
+    env.question(1, author="ann")
+    env.gh.on_list_comments(1, lambda: env.gh.members.remove(gone))  # while the model was busy
+    assert serve_once(**env.args) == [Action("skipped", 1, reason)] and env.gh.posted_comments == []
+    assert env.args["state"].retry_after == {1: NOW_PLUS_6H}
+
+
+def test_no_post_when_the_members_list_cannot_be_read_again(env):
+    env.question(1, author="ann")
+    env.gh.on_list_comments(1, lambda: env.gh.fail_on("get_members"))
+    assert serve_once(**env.args) == [Action("error", 1, "boom", github_error=True)]
+    assert env.gh.posted_comments == [] and env.args["state"].retry_after == {1: NOW_PLUS_6H}

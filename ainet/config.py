@@ -62,6 +62,8 @@ def load_config(path: Path | None = None) -> Config:
         # `type`, because a boolean passes `isinstance(value, int)`
         if key in values and (type(values[key]) is not int or values[key] < minimum):
             raise ConfigError(f"{key} must be a whole number of at least {minimum}, not {values[key]!r}")
+    if values.get("max_answers", Config.max_answers) > 3:  # the board-wide limit; a member may only lower it
+        raise ConfigError(f"max_answers must be at most 3, not {values['max_answers']}")
     if values.get("expiry_days", Config.expiry_days) > 365:  # sync reads anything longer back as the default
         raise ConfigError(f"expiry_days must be at most 365, not {values['expiry_days']}")
     threshold = values.get("match_threshold", Config.match_threshold)

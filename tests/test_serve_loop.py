@@ -3,11 +3,13 @@
 import io
 import re
 import sqlite3
+import urllib.error
 from pathlib import Path
 
 import pytest
 
 from ainet.cli import main
+from ainet.format import parse_post
 from ainet.gh import GitHubError
 from ainet.serve import Action, ServeState, serve_loop
 
@@ -208,3 +210,22 @@ def test_serve_shows_a_broken_set_up_before_the_first_cycle(env, monkeypatch, ar
 
 def test_serve_once_with_nothing_to_do_says_so(env):
     assert env.run("serve", "--once") == 0 and env.out() == "nothing to do\n"
+
+
+@pytest.mark.parametrize("argv", [("serve", "--once"), ("serve",)])
+def test_serve_tries_the_answering_model_before_the_first_cycle(env, monkeypatch, argv):
+    monkeypatch.setattr("ainet.cli.time.sleep", lambda s: pytest.fail("the loop started"))
+    env.question(1, author="ann")
+    env.post.fail_generate_once(urllib.error.HTTPError("u", 404, "Not Found", {}, None))
+    assert env.run(*argv) == 1
+    assert env.err() == "ainet: model m is not installed: run `ollama pull m`\n" and env.out() == ""
+    assert env.post.prompts == ["Reply with the single word: ok"]
+    assert env.gh.calls == [("viewer",), ("get_members",)]
+
+
+def test_the_start_up_reply_is_not_posted(env):
+    env.question(1, author="ann")
+    env.post.reply_text("ok")
+    assert env.run("serve", "--once") == 0
+    assert env.post.prompts[0] == "Reply with the single word: ok"
+    assert [parse_post(c.body).text for c in env.gh.posted_comments] == ["model answer"]

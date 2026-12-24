@@ -125,12 +125,23 @@ def _checked(reply: str, model: str) -> tuple[str, str]:
         return "", "answer withheld: too many backticks in a row"
 
 
+def _left_the_list(members: set[str], viewer: str, asker: str) -> str | None:
+    if viewer not in members:
+        return "you are no longer on the members list"
+    if asker not in members:
+        return f"{asker} is no longer on the members list"
+    return None
+
+
 def _reason_not_to_post(
-    gh: GitHub, store: Store, cfg: Config, members: set[str], viewer: str, question: Question, now: str
+    gh: GitHub, store: Store, cfg: Config, viewer: str, question: Question, now: str
 ) -> str | None:
-    """Read the question again, as the model's time has passed since the sync."""
+    """Read the question and the members list again, as the model's time has passed since the sync."""
     comments = gh.list_comments(question.number)
     issue = gh.get_question(question.number)
+    members = gh.get_members()
+    if reason := _left_the_list(members, viewer, question.author):
+        return reason
     authors = [
         c["user"]["login"].lower() for c in comments
         if c["user"] and c["user"]["login"].lower() in members
@@ -201,8 +212,12 @@ def _vote(gh: GitHub, store: Store, cfg: Config, post, viewer: str, now: str, st
                 # The vote would count for whatever the answer says now, so it must still be what the model read.
                 listed = {c["id"]: c["updated_at"] for c in gh.list_comments(q.number)}
                 if listed.get(chosen.comment_id) != chosen.updated_at:
+                    reason = "the answer changed"
+                else:
+                    reason = _left_the_list(gh.get_members(), viewer, q.author)
+                if reason:
                     _cool(state.vote_retry_after, q.number, now)
-                    actions.append(Action("skipped", q.number, "the answer changed"))
+                    actions.append(Action("skipped", q.number, reason))
                     continue
                 gh.react(chosen.comment_id, "rocket")
             except GitHubError as e:
@@ -269,7 +284,7 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
                 actions.append(Action("error", q.number, refusal))
                 continue
             try:
-                if reason := _reason_not_to_post(gh, store, cfg, members, viewer, q, now):
+                if reason := _reason_not_to_post(gh, store, cfg, viewer, q, now):
                     _cool(state.retry_after, q.number, now)
                     actions.append(Action("skipped", q.number, reason))
                     continue

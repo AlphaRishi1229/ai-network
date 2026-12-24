@@ -30,9 +30,9 @@ def test_env_overrides_repo(tmp_path, monkeypatch):
 
 
 def test_file_overrides_defaults(tmp_path):
-    (tmp_path / "config.toml").write_text(MINIMAL + 'max_answers = 5\ndb_path = "~/x.db"\n')
+    (tmp_path / "config.toml").write_text(MINIMAL + 'max_answers = 2\ndb_path = "~/x.db"\n')
     c = load_config(tmp_path / "config.toml")
-    assert (c.max_answers, c.db_path) == (5, Path.home() / "x.db")
+    assert (c.max_answers, c.db_path) == (2, Path.home() / "x.db")
 
 
 @pytest.mark.parametrize("key", ["repo", "answer_model", "embed_model"])
@@ -185,3 +185,10 @@ def test_expiry_days_is_at_most_a_year_as_sync_reads_back(tmp_path):
     assert load_config(_config_with(tmp_path, "expiry_days", "365")).expiry_days == 365
     with pytest.raises(ConfigError, match="expiry_days"):
         load_config(_config_with(tmp_path, "expiry_days", "366"))
+
+
+@pytest.mark.parametrize("value", ["4", "5", "100"])
+def test_max_answers_cannot_be_raised_above_three(tmp_path, value):
+    assert load_config(_config_with(tmp_path, "max_answers", "3")).max_answers == 3
+    with pytest.raises(ConfigError, match="max_answers must be at most 3"):
+        load_config(_config_with(tmp_path, "max_answers", value))

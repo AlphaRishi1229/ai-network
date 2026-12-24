@@ -110,10 +110,11 @@ def _quoted(text: str, cap: int) -> str:
     """The first `cap` characters of board text, indented so that no line can pass for one of the prompt's labels.
 
     The cap is on the text itself, so that many short lines do not lose their end to their own indentation. The
-    result is cut again at three times the cap: cutting its end can never take the indent off a line with text.
+    result is cut again at one and a half times the cap: cutting its end can never take the indent off a line with
+    text.
     """
     # splitlines, not split("\n"): a lone \r or U+2028 also reads as a new line.
-    return "\n".join(f"    {line}" if line else "" for line in text[:cap].splitlines())[: 3 * cap]
+    return "\n".join(f"    {line}" if line else "" for line in text[:cap].splitlines())[: cap * 3 // 2]
 
 
 def build_answer_prompt(question: str, references: list[tuple[str, str]]) -> str:

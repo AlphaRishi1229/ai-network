@@ -129,7 +129,7 @@ def test_text_of_very_many_lines_is_bounded_and_no_line_reaches_the_margin(first
     asked = build_answer_prompt(text, []).removeprefix(f"{ANSWER_RULES}\nQuestion:\n").removesuffix("\n")
     offered = build_vote_prompt("q", [text]).split("\nAnswer 1:\n")[1].removesuffix("\n")
     for block, cap in ((asked, MAX_QUESTION_CHARS), (offered, MAX_REFERENCE_CHARS)):
-        assert len(block) <= 3 * cap
+        assert len(block) <= cap * 3 // 2
         assert all(line.startswith("    ") or not line.strip() for line in block.splitlines())
 
 
@@ -276,7 +276,7 @@ def test_the_reread_is_just_before_the_vote_and_looks_only_at_the_chosen_answer(
 
     env.gh.on_list_comments(1, later)
     assert voted(serve_once(**env.args)) == [1] and prompts_at_reread == [1]
-    assert env.gh.calls[-2:] == [("list_comments", 1), ("react", 101, "rocket")]
+    assert env.gh.calls[-3:] == [("list_comments", 1), ("get_members",), ("react", 101, "rocket")]
 
 
 def test_a_question_cooling_for_answering_is_still_voted_on(env):
@@ -323,3 +323,15 @@ def test_with_fewer_than_two_answers_allowed_there_is_no_vote(env):
     env.post.vote_reply("1")
     assert serve_once(**(env.args | {"cfg": replace(env.cfg, max_answers=1)})) == []
     assert env.post.prompts == [] and env.gh.reactions_made == []
+
+
+@pytest.mark.parametrize("gone, reason", [
+    ("me", "you are no longer on the members list"),
+    ("ann", "ann is no longer on the members list"),
+])
+def test_membership_is_checked_again_just_before_voting(env, gone, reason):
+    full(env, 1, author="ann")
+    env.post.vote_reply("1")
+    env.gh.on_list_comments(1, lambda: env.gh.members.remove(gone))
+    assert serve_once(**env.args) == [Action("skipped", 1, reason)] and env.gh.reactions_made == []
+    assert env.args["state"].vote_retry_after == {1: NOW_PLUS_6H}
