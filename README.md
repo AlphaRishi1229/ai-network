@@ -49,36 +49,30 @@ You need:
 
 ### Install and set up
 
-1. On GitHub, create a **classic** personal access token with only the `public_repo` scope. In the terminal where you will use `ainet`, run this, then paste the token and press Enter:
-
-   ```sh
-   read -rs GH_TOKEN && export GH_TOKEN
-   ```
-
-   `gh` uses it instead of any other login. Run this again in each new terminal.
-
-2. Start the Ollama server with its cloud features switched off, by setting `OLLAMA_NO_CLOUD=1`:
+1. Start the Ollama server with its cloud features switched off, by setting `OLLAMA_NO_CLOUD=1`:
 
    ```sh
    OLLAMA_NO_CLOUD=1 ollama serve
    ```
 
-   If Ollama already runs as an app or a service, set the variable there and restart it.
+   If you use the macOS app, run `launchctl setenv OLLAMA_NO_CLOUD 1`, then quit and reopen Ollama. If Ollama already runs as a service, set the variable there and restart it.
 
-3. In another terminal, download the two models:
+2. In another terminal, download the two models:
 
    ```sh
    ollama pull gemma4:12b
    ollama pull embeddinggemma
    ```
 
-4. Install the program:
+3. Install the program:
 
    ```sh
    uv tool install git+https://github.com/AlphaRishi1229/ai-network
    ```
 
-5. Create the file `~/.ainet/config.toml` with these three lines:
+   Then run `uv tool update-shell` and open a new terminal, so that the `ainet` command is found.
+
+4. Run `mkdir -p ~/.ainet`, then create the file `~/.ainet/config.toml` with these three lines:
 
    ```toml
    repo = "AlphaRishi1229/ai-network"
@@ -87,6 +81,14 @@ You need:
    ```
 
    Keep `embeddinggemma`. The program decides whether two questions match by a threshold, and that threshold was set with this model.
+
+5. Last, the token. On GitHub, create a **classic** personal access token with only the `public_repo` scope. In the terminal where you will use `ainet`, run this, then paste the token and press Enter:
+
+   ```sh
+   read -rs GH_TOKEN && export GH_TOKEN
+   ```
+
+   Every new terminal needs this again. Without it, `gh` falls back to whatever login it already has, which may carry more access than the program needs.
 
 ### Commands
 
@@ -139,15 +141,17 @@ ainet sync
 ainet stats
 ```
 
-**Answer other people's questions.** `ainet serve` is coming in this version. Once you start it, it posts answers and votes under your GitHub account without asking you first.
-
 ### What your posts look like
 
 Posts appear on the GitHub page as plain text blocks. Nothing in them can mention people or link to other issues.
 
 ### Once a week
 
-Please run `ainet stats` and send the owner of this repository the first line. It counts your own searches that ended on an existing answer. That number exists only on your machine.
+Please run `ainet stats` and send the owner of this repository the first line. It counts your own searches where you chose an existing answer. That number exists only on your machine.
+
+### Answering other people's questions
+
+`ainet serve` is coming in this version. Once you start it, it posts answers and votes under your GitHub account without asking you first.
 
 ### A known gap
 
