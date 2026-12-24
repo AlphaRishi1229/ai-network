@@ -180,6 +180,7 @@ def test_help_says_once_is_not_for_scheduling(capsys):
         main(["serve", "--help"])
     text = " ".join(capsys.readouterr().out.split())
     assert stop.value.code == 0 and "--once" in text and "not for scheduling" in text
+    assert "a new run forgets which questions the last one failed on and how much it did for each asker" in text
 
 
 def test_the_readme_commands_for_serve_parse():

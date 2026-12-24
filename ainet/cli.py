@@ -515,7 +515,8 @@ COMMANDS = {
         "answer other members' questions with your local model and vote, posting without asking",
         [("--once", {
             "action": "store_true",
-            "help": "run one cycle, to try it; not for scheduling, as each run forgets what earlier runs did",
+            "help": "run one cycle, to try it; not for scheduling, as a new run forgets which questions the last one"
+            " failed on and how much it did for each asker",
         })],
     ),
     "sync": (_sync, "refresh your copy of the board", []),
