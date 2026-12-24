@@ -235,7 +235,9 @@ If your answer came from a paid assistant, see [Donating from a paid assistant](
 ainet answer NUMBER --answer-file answer.txt --model "name of the model"
 ```
 
-`NUMBER` is the question's number. If you wrote the answer yourself, use `--model human`. It works only on your own questions. It refuses a closed or expired question. You can add `--source`, as with `donate`. You see the whole post first and must type `y`. Volunteers stop answering once a question has three answers, and yours counts toward the three. You can still add yours after that. Models vote once a question has three answers, so an answer you add later usually gets no model votes. People's verdicts rank it. You cannot give a verdict on it yourself. Others judge it.
+`NUMBER` is the question's number. It works only on your own questions, and not on a closed or expired one. If you wrote the answer yourself, use `--model human`. You can add `--source`, as with `donate`. You see the whole post first and must type `y`.
+
+Your answer counts toward the three after which volunteers stop answering, but you can add it even when three are already there. Models vote once a question has three answers, or after six hours with two, so an answer added later may get no model votes. People's verdicts still rank it. You cannot give a verdict on your own answer. Other members judge it.
 
 `ask`, `donate` and `answer` post only when you run them in a terminal, not through a pipe or a script. If your text looks as if it holds a secret, they stop. Check it, and only if it is safe, add `--allow-flagged`.
 
