@@ -1,5 +1,4 @@
 import dataclasses
-import io
 
 import pytest
 from conftest import NOW, FakePost, Stdin
@@ -112,13 +111,27 @@ def test_the_configured_expiry_is_posted(env):
 
 @pytest.mark.parametrize("line", ["Y", "yes", " y", "y ", "n", ""])
 def test_only_an_exact_y_confirms(line):
-    assert confirm("Post?", Stdin(line + "\n", True), io.StringIO()) is False
+    assert confirm("Post?", Stdin(line + "\n", True), Stdin("", True)) is False
 
 
 def test_confirm_needs_a_terminal():
-    out = io.StringIO()
+    out = Stdin("", True)
     assert confirm("Post?", Stdin("y\n", True), out) is True and out.getvalue() == "Post? "
-    assert confirm("Post?", Stdin("y\n", False), io.StringIO()) is False
+    assert confirm("Post?", Stdin("y\n", False), Stdin("", True)) is False
+    assert confirm("Post?", Stdin("y\n", True), Stdin("", False)) is False
+
+
+@pytest.mark.parametrize("no_isatty", [None, object()])
+def test_a_stream_without_isatty_is_not_a_terminal(no_isatty):
+    assert confirm("Post?", no_isatty, Stdin("", True)) is False
+    assert confirm("Post?", Stdin("y\n", True), no_isatty) is False
+
+
+def test_y_is_refused_when_the_preview_is_not_on_a_terminal(env):
+    env.stdin("y\n")
+    assert env.run("ask", "new question", stdout_tty=False) == 1 and env.gh.created == []
+    assert env.err() == "Refusing to post: confirmation needs a terminal.\n" and "Post? [y/N]" not in env.out()
+    assert env.asks()[-1]["outcome"] == "declined"
 
 
 def test_matches_are_listed_with_their_best_answer(env):
@@ -214,7 +227,7 @@ def test_an_unwritable_asks_log_does_not_hide_the_post_error(env, tmp_path):
 
 def test_typed_ahead_input_is_discarded_before_the_prompt(monkeypatch, tmp_path):
     termios = pytest.importorskip("termios")
-    out, flushed = io.StringIO(), []
+    out, flushed = Stdin("", True), []
     monkeypatch.setattr(termios, "tcflush", lambda fd, queue: flushed.append((fd, queue, out.getvalue())))
     with (tmp_path / "terminal").open("w") as file:
         stdin = Stdin("y\n", True)
@@ -227,4 +240,4 @@ def test_confirm_works_when_the_input_cannot_be_flushed(tmp_path):
     with (tmp_path / "not-a-terminal").open("w") as file:  # the real tcflush refuses a plain file
         stdin = Stdin("y\n", True)
         stdin.fileno = file.fileno
-        assert confirm("Post?", stdin, io.StringIO()) is True
+        assert confirm("Post?", stdin, Stdin("", True)) is True

@@ -109,9 +109,14 @@ def _discard_typed_ahead(stdin: TextIO) -> None:
         pass
 
 
+def _is_terminal(stream: TextIO) -> bool:
+    isatty = getattr(stream, "isatty", None)
+    return isatty is not None and isatty()
+
+
 def confirm(prompt: str, stdin: TextIO, stdout: TextIO) -> bool:
-    """True only when a person at a terminal types exactly `y`."""
-    if not stdin.isatty():
+    """True only when a person at a terminal, who can see what was printed, types exactly `y`."""
+    if not (_is_terminal(stdin) and _is_terminal(stdout)):
         return False
     _discard_typed_ahead(stdin)
     print(prompt, end=" ", file=stdout, flush=True)
@@ -237,7 +242,7 @@ def _search_and_post(ctx: Context, title: str, body: str, matches: list[tuple[in
     if login not in ctx.store.members():
         print("You are not on the members list, so volunteers will not answer this.", file=ctx.stdout)
     if not confirm("Post? [y/N]", ctx.stdin, ctx.stdout):
-        if not ctx.stdin.isatty():
+        if not (_is_terminal(ctx.stdin) and _is_terminal(ctx.stdout)):
             return _refuse(ctx, "Refusing to post: confirmation needs a terminal.")
         return 0
     entry["outcome"] = "failed"  # stands unless the call returns

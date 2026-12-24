@@ -249,6 +249,8 @@ def _ago(hours=0, minutes=0):
 
 
 class Stdin(io.StringIO):
+    """A stream that says whether it is a terminal. `Env` uses it for standard output too."""
+
     def __init__(self, text, tty):
         super().__init__(text)
         self.tty = tty
@@ -272,8 +274,8 @@ class Env:
         self._stdin = Stdin("".join(line + "\n" for line in lines), tty)
         return self._stdin
 
-    def run(self, *argv):
-        self._out, self._err = io.StringIO(), io.StringIO()
+    def run(self, *argv, stdout_tty=True):
+        self._out, self._err = Stdin("", stdout_tty), io.StringIO()
         return main(
             list(argv), gh=self.gh, store=self.store, cfg=self.cfg, post=self.post,
             stdin=self._stdin, stdout=self._out, stderr=self._err, now=self.now,
