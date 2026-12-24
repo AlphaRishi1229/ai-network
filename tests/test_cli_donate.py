@@ -70,6 +70,8 @@ def test_everything_posted_has_control_characters_removed(env, tmp_path):
     ({"q": "x" * 2001}, []), ({"q": "  "}, []), ({"a": "x" * 20001}, []), ({"a": ""}, []), ({"a": "`" * 33}, []),
     ({}, ["--source", "https://x/?t=ghp_" + "a" * 36]), ({"a": "password = hunter2hunter2"}, []),
     ({"q": "\x1b \x00"}, []), ({"a": " \x00 "}, []), ({"q": "`" * 33}, []), ({"q": "password = hunter2hunter2"}, []),
+    # Cleaning joins the two runs into 40 backticks, so rendering must come after it.
+    ({"a": "`" * 20 + "\x00" + "`" * 20}, []),
 ])
 def test_donate_checks_everything_before_any_call(env, tmp_path, kwargs, extra):
     env.stdin("y\n"); assert env.run("donate", *files(tmp_path, **kwargs), "--model", "x", *extra) == 1
@@ -82,6 +84,14 @@ def test_the_refusals_say_why(env, tmp_path):
     assert "too many backticks in a row" in env.err()
     env.run("donate", *files(tmp_path, a="password = hunter2hunter2"), "--model", "x")
     assert "assignment" in env.err() and "--allow-flagged" in env.err()
+
+
+@pytest.mark.parametrize("model", ["", "  \n\t", "\u200b \x1b"])
+def test_a_blank_model_name_is_refused_before_any_call(env, tmp_path, model):
+    env.stdin("y\n")
+    assert env.run("donate", *files(tmp_path), "--model", model) == 1
+    assert env.gh.calls == [] and env.post.calls == []
+    assert env.err() == "The model name is blank.\n" and env.out() == ""
 
 
 def test_the_longest_allowed_question_and_answer_are_accepted(env, tmp_path):

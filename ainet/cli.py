@@ -331,6 +331,8 @@ def _donate(ctx: Context, args: argparse.Namespace) -> int:
         return _refuse(ctx, "The answer is blank.")
     if len(answer) > MAX_DONATED_ANSWER_CHARS:
         return _refuse(ctx, f"The answer is longer than {MAX_DONATED_ANSWER_CHARS} characters.")
+    if not outgoing(args.model).strip():
+        return _refuse(ctx, "The model name is blank.")
     title = safe_title(title_for(question))
     try:
         question_body = render_question(question, expires_days=ctx.cfg.expiry_days, donated=True)
