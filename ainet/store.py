@@ -112,6 +112,10 @@ class Store:
             for question in questions:
                 self._put_question(question)
             for answer, reactions in answers:
+                if reactions is None:  # keep those stored, unless another process has changed the row since
+                    stored = self.answer(answer.comment_id)
+                    if not stored or (stored.text, stored.updated_at) != (answer.text, answer.updated_at):
+                        answer = replace(answer, reaction_sig="")  # no counts match it: the next sync refetches
                 self._put_answer(answer, reactions)
             return self._delete(gone_questions, gone_comments)
 

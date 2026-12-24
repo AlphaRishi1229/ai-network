@@ -547,3 +547,17 @@ def test_no_post_when_the_members_list_cannot_be_read_again(env):
     env.gh.on_list_comments(1, lambda: env.gh.fail_on("get_members"))
     assert serve_once(**env.args) == [Action("error", 1, "boom", github_error=True)]
     assert env.gh.posted_comments == [] and env.args["state"].retry_after == {1: NOW_PLUS_6H}
+
+
+def test_a_members_list_that_has_become_empty_stops_the_post(env):
+    env.question(1, author="ann")
+    env.gh.on_list_comments(1, env.gh.members.clear)  # while the model was busy
+    assert serve_once(**env.args) == [Action("error", 1, "the members list is empty", github_error=True)]
+    assert env.gh.posted_comments == []
+
+
+def test_recording_a_generation_does_not_rely_on_the_cap_check_having_run(env, monkeypatch):
+    monkeypatch.setattr("ainet.serve._under_cap", lambda *args: True)
+    env.question(1, author="ann")
+    assert serve_once(**env.args) == [Action("answered", 1, "")]
+    assert env.args["state"].spent == {"ann": [NOW]}

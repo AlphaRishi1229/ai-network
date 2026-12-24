@@ -24,7 +24,7 @@ from ainet.secrets import find_secrets
 from ainet.serve import ServeState, print_actions, serve_loop, serve_once
 from ainet.stats import compute_stats
 from ainet.store import Answer, Question, Store
-from ainet.sync import sync
+from ainet.sync import read_members, sync
 from ainet.textsafe import clean_for_terminal, outgoing, safe_title
 
 MAX_DONATED_ANSWER_CHARS = 20_000
@@ -431,7 +431,7 @@ def _donate(ctx: Context, args: argparse.Namespace) -> int:
 
     login = ctx.gh.viewer()
     status = _ask_to_post(
-        ctx, login, ctx.gh.get_members(), title, [question_body, answer_body],
+        ctx, login, read_members(ctx.gh), title, [question_body, answer_body],
         "You are not on the members list, so this donation will not be counted.",
     )
     if status is not None:
@@ -494,7 +494,7 @@ def _stats(ctx: Context, args: argparse.Namespace) -> int:
 
 def _serve(ctx: Context, args: argparse.Namespace) -> int:
     viewer = ctx.gh.viewer()
-    if viewer not in ctx.gh.get_members():
+    if viewer not in read_members(ctx.gh):
         return _refuse(ctx, "You are not on the members list, so your answers would not count.")
     # A broken set-up shows now, not as a line in every cycle: both models are tried once.
     embed("ainet", ctx.cfg, ctx.post)

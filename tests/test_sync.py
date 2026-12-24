@@ -1,5 +1,6 @@
 import inspect
 import sqlite3
+from dataclasses import replace
 
 import pytest
 from conftest import NOW
@@ -342,3 +343,44 @@ def test_known_shortcuts_are_written_down():
         "# shortcut: a reaction removed and another added between two syncs leaves the counts equal and is not"
         " noticed; add a periodic full refresh if verdicts are ever disputed\n"
     ) in source
+
+
+def test_an_empty_members_list_is_an_error_and_removes_nothing(fake_gh, store):
+    fake_gh.add_issue(1, "ann", Q("q"))
+    fake_gh.add_comment(1, 10, "cat", A("a"))
+    sync(fake_gh, store, T1)
+    before = list(store.db.iterdump())
+    fake_gh.members = set()
+    with pytest.raises(GitHubError, match="^the members list is empty$"):
+        sync(fake_gh, store, T2)
+    assert list(store.db.iterdump()) == before
+
+
+@pytest.mark.parametrize("meanwhile", ["deleted", "older text", "older edit time"])
+def test_reactions_lost_to_another_process_are_fetched_again(fake_gh, tmp_path, monkeypatch, meanwhile):
+    store, other = Store(tmp_path / "library.db"), Store(tmp_path / "library.db")
+    fake_gh.add_issue(1, "ann", Q("q"))
+    fake_gh.add_comment(1, 10, "cat", A("a"))
+    fake_gh.add_reaction(10, "dan", "+1")
+    sync(fake_gh, store, T1)
+    apply = store.apply_sync
+
+    def overtaken(*args):  # after this sync decided to keep the stored reactions, before it writes
+        stored = other.answer(10)
+        if meanwhile == "deleted":
+            other.delete_missing(set(), {10})
+        elif meanwhile == "older text":
+            other.save_answer(replace(stored, text="earlier"), [])
+        else:
+            other.save_answer(replace(stored, updated_at=T3), [])
+        return apply(*args)
+
+    monkeypatch.setattr(store, "apply_sync", overtaken)
+    sync(fake_gh, store, T2)
+    assert store.answer(10).reaction_sig == "" and store.reactions(10) == []
+    monkeypatch.setattr(store, "apply_sync", apply)
+    sync(fake_gh, store, T2)
+    assert [r.user for r in store.reactions(10)] == ["dan"]
+    fake_gh.calls.clear()
+    sync(fake_gh, store, T2)
+    assert not fetches(fake_gh)

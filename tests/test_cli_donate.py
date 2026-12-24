@@ -234,3 +234,12 @@ def test_an_unreadable_reply_to_the_answer_is_recovered_from(env, tmp_path, arri
     env.stdin("y")
     assert env.run("donate", *files(tmp_path), "--model", "x") == 0 and env.err() == ""
     assert len(comments) == 1 and len(posts) == (1 if arrived else 2)
+
+
+def test_donate_does_not_offer_to_post_when_the_members_list_is_empty(env, tmp_path):
+    (tmp_path / "f").write_text("text")
+    env.gh.members = set()
+    env.stdin("y")
+    f = str(tmp_path / "f")
+    assert env.run("donate", "--question-file", f, "--answer-file", f, "--model", "x") == 1
+    assert env.err() == "ainet: the members list is empty\n" and env.out() == "" and env.gh.created == []

@@ -335,3 +335,11 @@ def test_membership_is_checked_again_just_before_voting(env, gone, reason):
     env.gh.on_list_comments(1, lambda: env.gh.members.remove(gone))
     assert serve_once(**env.args) == [Action("skipped", 1, reason)] and env.gh.reactions_made == []
     assert env.args["state"].vote_retry_after == {1: NOW_PLUS_6H}
+
+
+def test_a_members_list_that_has_become_empty_stops_the_vote(env):
+    full(env, 1, author="ann")
+    env.post.vote_reply("1")
+    env.gh.on_list_comments(1, env.gh.members.clear)
+    assert serve_once(**env.args) == [Action("error", 1, "the members list is empty", github_error=True)]
+    assert env.gh.reactions_made == []

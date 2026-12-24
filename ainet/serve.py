@@ -17,7 +17,7 @@ from ainet.rank import counted, rank, scores
 from ainet.search import index_missing, nearest
 from ainet.secrets import find_secrets
 from ainet.store import Answer, Question, Store
-from ainet.sync import expires_days, sync
+from ainet.sync import expires_days, read_members, sync
 from ainet.textsafe import clean_for_terminal, outgoing
 
 COOLDOWN_HOURS = 6
@@ -79,7 +79,7 @@ def _under_cap(state: ServeState, cfg: Config, author: str, now: str) -> bool:
 def _eligible(
     store: Store, cfg: Config, vectors: dict[int, list[float]], viewer: str, now: str, state: ServeState
 ) -> list[Question]:
-    """The stored questions this volunteer may answer, in ascending number order."""
+    """The stored questions this volunteer may answer, in ascending number order. The daily cap is not applied here."""
     eligible = []
     for q in store.questions():
         if q.closed or q.donated or not q.text.strip() or store.is_expired(q, now):
@@ -91,8 +91,7 @@ def _eligible(
         answers = store.answers(q.number)
         if len(answers) >= cfg.max_answers or any(a.author == viewer for a in answers):
             continue
-        if _under_cap(state, cfg, q.author, now):
-            eligible.append(q)
+        eligible.append(q)
     return eligible
 
 
@@ -139,7 +138,7 @@ def _reason_not_to_post(
     """Read the question and the members list again, as the model's time has passed since the sync."""
     comments = gh.list_comments(question.number)
     issue = gh.get_question(question.number)
-    members = gh.get_members()
+    members = read_members(gh)
     if reason := _left_the_list(members, viewer, question.author):
         return reason
     authors = [
@@ -214,7 +213,7 @@ def _vote(gh: GitHub, store: Store, cfg: Config, post, viewer: str, now: str, st
                 if listed.get(chosen.comment_id) != chosen.updated_at:
                     reason = "the answer changed"
                 else:
-                    reason = _left_the_list(gh.get_members(), viewer, q.author)
+                    reason = _left_the_list(read_members(gh), viewer, q.author)
                 if reason:
                     _cool(state.vote_retry_after, q.number, now)
                     actions.append(Action("skipped", q.number, reason))
@@ -261,11 +260,11 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
 
     vectors = store.embeddings(cfg.embed_model)  # read once: `ainet ask` may delete from this database meanwhile
     for q in _eligible(store, cfg, vectors, viewer, now, state):
-        if not _under_cap(state, cfg, q.author, now):  # used up by an earlier question in this cycle
+        if not _under_cap(state, cfg, q.author, now):
             continue
         try:
             prompt = build_answer_prompt(q.text, _references(store, cfg, vectors, members, q.number, now))
-            state.spent[q.author].append(now)
+            state.spent.setdefault(q.author, []).append(now)
             try:
                 reply, truncated = generate_reply(prompt, cfg, post)
             except ModelUnavailable as e:

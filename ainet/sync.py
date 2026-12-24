@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 
 from ainet.format import Post, parse_post
-from ainet.gh import REACTIONS, GitHub
+from ainet.gh import REACTIONS, GitHub, GitHubError
 from ainet.store import Answer, Question, Reaction, Store
 
 
@@ -39,9 +39,17 @@ def _reactions(gh: GitHub, comment_id: int) -> list[Reaction]:
     ]
 
 
+def read_members(gh: GitHub) -> set[str]:
+    """The members list. An empty one is a broken list, not a board with no members."""
+    members = gh.get_members()
+    if not members:
+        raise GitHubError("the members list is empty")
+    return members
+
+
 def sync(gh: GitHub, store: Store, now: str) -> SyncResult:
     # Fetch: read everything into memory and write nothing, so a GitHubError leaves the store as it was.
-    members = gh.get_members()
+    members = read_members(gh)
     # shortcut: lists the whole board on every sync, fine below about 2,000 posts; switch to incremental listing after that
     issues = gh.list_questions()
     comments = gh.list_all_comments()

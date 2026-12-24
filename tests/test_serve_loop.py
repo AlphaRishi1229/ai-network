@@ -229,3 +229,9 @@ def test_the_start_up_reply_is_not_posted(env):
     assert env.run("serve", "--once") == 0
     assert env.post.prompts[0] == "Reply with the single word: ok"
     assert [parse_post(c.body).text for c in env.gh.posted_comments] == ["model answer"]
+
+
+def test_serve_says_the_members_list_is_empty(env):
+    env.gh.members = set()
+    assert env.run("serve", "--once") == 1 and env.err() == "ainet: the members list is empty\n"
+    assert env.post.calls == []
