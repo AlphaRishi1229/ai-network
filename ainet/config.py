@@ -59,8 +59,10 @@ class Config:
 
 def load_config(path: Path | None = None) -> Config:
     path = path or config_path()
+    if not path.exists():  # before AINET_REPO: an environment variable does not stand in for the file
+        raise ConfigError(f"there is no settings file at {path}, so no repo is set. Run `ainet setup`.")
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
         raise ConfigError(f"invalid TOML in {path}: {e}") from e
     # A misspelt name would otherwise be passed over, leaving the default in force without a word.
@@ -69,11 +71,9 @@ def load_config(path: Path | None = None) -> Config:
     if os.environ.get("AINET_REPO"):
         data["repo"] = os.environ["AINET_REPO"]
     if not data.get("repo"):
-        if not path.exists():
-            raise ConfigError(f"there is no settings file at {path}, so no repo is set. Run `ainet setup`.")
         raise ConfigError(f"missing config key: repo (set it in {path})")
     values = {f.name: data[f.name] for f in fields(Config) if f.name in data}
-    for key in ("repo", "answer_model", "embed_model", "ollama_url"):
+    for key in ("repo", "answer_model", "embed_model", "ollama_url", "db_path", "asks_log"):
         if key in values and not isinstance(values[key], str):
             raise ConfigError(f"{key} must be a string")  # not echoed: it could hold a URL with a password
     for key, minimum in _MINIMUMS.items():

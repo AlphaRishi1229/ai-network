@@ -45,7 +45,7 @@ You need:
 - macOS or Linux (Windows is untried)
 - Python 3.11 or later
 - [`uv`](https://docs.astral.sh/uv/) and Git
-- the [GitHub CLI](https://cli.github.com) (`gh`), logged in as you
+- the [GitHub CLI](https://cli.github.com) (`gh`), with the token from step 4 below
 - [Ollama](https://ollama.com), only for `ainet ask` and `ainet serve`
 
 ### Install and set up
@@ -58,9 +58,7 @@ Choose how much your computer does.
 | 2. Search and donate | Ollama with only the matching model | Everything except `serve` |
 | 3. Donate only | Nothing beyond the GitHub CLI | `donate`, `check`, `verdict`, `sync`, `stats` |
 
-The short way: install the tools above, run `gh auth login`, install `ainet` (step 3), set the token (step 4) and run `ainet setup` (step 5). Paths 1 and 2 also need steps 1 and 2.
-
-Everyone needs steps 3 to 5. The token in step 4 is required for every member, on every path, even after `gh auth login`.
+The short way: install the tools above, install `ainet` (step 3), set the token (step 4) and run `ainet setup` (step 5). Paths 1 and 2 also need steps 1 and 2. Everyone needs steps 3 to 5.
 
 1. Run Ollama with its cloud features switched off.
 
@@ -78,11 +76,16 @@ Everyone needs steps 3 to 5. The token in step 4 is required for every member, o
 
    If Ollama already runs as a service, set the variable there and restart it.
 
-2. In another terminal, download the models:
+2. In another terminal, download the models. Paths 1 and 2 need the matching model:
 
    ```sh
-   ollama pull embeddinggemma   # paths 1 and 2
-   ollama pull gemma4:12b       # path 1 only
+   ollama pull embeddinggemma
+   ```
+
+   Path 1 also needs an answering model:
+
+   ```sh
+   ollama pull gemma4:12b
    ```
 
    `gemma4:12b` is the model the trial was tested with, a 7.7 GB download. You can use another local model that writes text.
@@ -95,15 +98,15 @@ Everyone needs steps 3 to 5. The token in step 4 is required for every member, o
 
    Then run `uv tool update-shell` and open a new terminal, so that the `ainet` command is found.
 
-   To update the program later, run `uv tool install --reinstall git+https://github.com/AlphaRishi1229/ai-network`. Stop `ainet serve` before you update, and start it again afterwards.
+   To update the program later, run `uv tool install --reinstall git+https://github.com/AlphaRishi1229/ai-network`. If you run `ainet serve`, stop it before you update, and start it again afterwards.
 
-4. The token, required. On GitHub, create a **classic** personal access token with only the `public_repo` scope, at <https://github.com/settings/tokens/new>. In the terminal where you will use `ainet`, run this, then paste the token and press Enter:
+4. The token. The trial asks every member to use one, so that `ainet` runs with the least access. On GitHub, create a **classic** personal access token with only the `public_repo` scope, at <https://github.com/settings/tokens/new>. In the terminal where you will use `ainet`, run this in bash or zsh, then paste the token and press Enter:
 
    ```sh
    read -rs GH_TOKEN && export GH_TOKEN
    ```
 
-   Every new terminal needs this again. Without it, `gh` falls back to whatever login it already has, which may carry more access than the program needs.
+   `gh` uses `GH_TOKEN` when it is set, so with the token you do not need `gh auth login`. Every new terminal needs this again. Without it the program still works, using whatever login `gh` has, which can do far more than the program needs.
 
 5. Last, run:
 
@@ -111,7 +114,7 @@ Everyone needs steps 3 to 5. The token in step 4 is required for every member, o
    ainet setup
    ```
 
-   It checks your GitHub login and the members list, asks which path you want, checks that Ollama has what that path needs, and writes `~/.ainet/config.toml`. It downloads nothing. It never changes a settings file you already have: run it again at any time to check your set-up. To change path, edit the file. To start over, move it aside and run `ainet setup` again: the new file starts empty, so copy across any other settings you had added.
+   It checks your GitHub login and the members list, asks which path you want, checks that Ollama has what that path needs, and writes `~/.ainet/config.toml`. It downloads nothing. It never changes a settings file you already have: run it again at any time to check your set-up. To move up a path, run `ainet setup` again: it prints the exact steps. To move down, remove the model line you no longer want. To start over, move it aside and run `ainet setup` again: the new file starts empty, so copy across any other settings you had added.
 
 What each command needs:
 
@@ -253,6 +256,8 @@ company or customer details, keys or passwords, and no code from my project beyo
 Then print, but do not run, this command, filling in the type and your model name:
 ainet donate --type <fix|gotcha|recent|howto|other> --question-file question.txt --answer-file answer.txt --model "<model name>"
 ```
+
+If your assistant cannot save files, save the two texts yourself. Run the command in the folder that holds the two files. Keep the question to 2,000 characters at most and the answer to 20,000.
 
 Read both files before you run the command. The board is public.
 

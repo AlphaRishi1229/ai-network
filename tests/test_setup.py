@@ -1,4 +1,6 @@
 import io
+import os
+import re
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -6,7 +8,7 @@ import pytest
 
 import ainet.cli
 from ainet.cli import main, settings_text
-from ainet.config import DEFAULT_REPO, load_config
+from ainet.config import DEFAULT_REPO, ConfigError, load_config
 from ainet.gh import GitHubError
 
 
@@ -162,6 +164,7 @@ def test_a_missing_matching_model_writes_nothing(setup, choice):
     ("embeddinggemma", "embeddinggemma"), ("embeddinggemma:latest", "embeddinggemma"),
     ("embeddinggemma:300m", "embeddinggemma:300m"),  # the bare name would mean `:latest`, which is not installed
     ("embeddinggemma-other", None), ("my-embeddinggemma", None), ("embeddinggemma:\x1b[31m", None),
+    ("embeddinggemma:$(reboot)", None), ("embeddinggemma: x", None),
 ])
 def test_which_names_are_the_matching_model(setup, name, written):
     setup.post.models = [{"name": name, "capabilities": ["embedding"]}]
@@ -221,12 +224,15 @@ def test_a_bad_choice_or_end_of_input_writes_nothing(setup, answers):
 
 
 def test_a_hostile_model_name(setup):
-    unprintable = ['\x1b[2Jbad', 'two\nrepo = "x/y"', "lone\ud800", "del\x7f", "turned\u202e"]
-    quoted = 'evil"\\"""name'
-    setup.post.models = [EMBEDDER, *map(completes, unprintable), completes(quoted)]
+    hostile = [
+        '\x1b[2Jbad', 'two\nrepo = "x/y"', "lone\ud800", "del\x7f", "turned\u202e", 'evil"\\"""name',
+        "a b", "$(reboot)", "`reboot`", "a;b", "-flag", ".hidden", "caf\u00e9",
+    ]
+    setup.post.models = [EMBEDDER, *map(completes, hostile), completes("hf.co/org/Model_1.5:Q4-K")]
     assert setup.run("1", "1") == 0, setup.err
-    assert not any(char in setup.out + setup.err for char in ("\x1b", "\ud800", "\x7f", "\u202e", "x/y"))
-    assert load_config(setup.path).answer_model == quoted
+    assert not any(char in setup.out + setup.err for char in ("\x1b", "\ud800", "\x7f", "\u202e", "x/y", "reboot"))
+    assert "2  " not in setup.out.split("Which model should answer?")[1].split("Type its number")[0].strip()
+    assert load_config(setup.path).answer_model == "hf.co/org/Model_1.5:Q4-K"
     assert setup.path.read_text(encoding="utf-8").count("\n") == 3
 
 
@@ -352,24 +358,26 @@ BOTH = 'answer_model = "gemma4:12b"\nembed_model = "embeddinggemma"\n'
 
 
 @pytest.mark.parametrize("extra, says", [
-    (BOTH, "path 1, volunteer: set up for every command."),
-    ('embed_model = "embeddinggemma"\n', "path 2, search and donate: set up for every command except `serve`."),
-    ("", "path 3, donate only: set up for donate, check, verdict, sync and stats."),
+    (BOTH, "It is path 1 (volunteer): answer, search and donate.\n"),
+    ('embed_model = "embeddinggemma"\n', "It is path 2 (search and donate): search and donate, no answering.\n"),
+    ("", "It is path 3 (donate only): donate, check, verdict, sync and stats.\n"),
 ])
 def test_readiness_is_said_only_after_the_checks_pass(setup, extra, says):
     setup.existing(OWN + extra)
     assert setup.run() == 0, setup.err
     assert says in setup.out and setup.out.endswith("Nothing is missing for this path.\n")
-    assert " works" not in setup.out
+    assert not READINESS.search(setup.out.removesuffix("Nothing is missing for this path.\n"))
 
 
-@pytest.mark.parametrize("models", [[], [completes("gemma4:12b")]])
-def test_a_failed_check_claims_nothing(setup, models):
+@pytest.mark.parametrize("models, extra", [
+    ([], BOTH), ([completes("gemma4:12b")], BOTH), ([], 'embed_model = "embeddinggemma"\n'),
+    ([EMBEDDER], 'answer_model = "gemma4:12b"\n'),
+])
+def test_a_failed_check_claims_nothing(setup, models, extra):
     setup.post.models = models
-    setup.existing(OWN + BOTH)
+    setup.existing(OWN + extra)
     assert setup.run() == 1
-    assert "set up for every command" in setup.out
-    assert "Nothing is missing" not in setup.out and " works" not in setup.out
+    assert not READINESS.search(setup.out + setup.err), setup.out
 
 
 @pytest.mark.parametrize("answer, embed, unfit", [
@@ -380,10 +388,11 @@ def test_a_failed_check_claims_nothing(setup, models):
 def test_a_model_that_cannot_do_its_job_is_reported(setup, answer, embed, unfit):
     setup.existing(OWN + f'answer_model = "{answer}"\nembed_model = "{embed}"\n')
     assert setup.run() == 1
-    needs = {"answer_model": "a model that writes text", "embed_model": "an embedding model, such as embeddinggemma"}
+    needs = {"answer_model": "a model that writes text", "embed_model": "the matching model, embeddinggemma"}
     for model, key in unfit:
         assert f"{model}: cannot be the {key}, which needs {needs[key]}." in setup.out
-    assert setup.out.count("cannot be") == len(unfit) and "Nothing is missing" not in setup.out
+    assert setup.out.count("cannot be") == len(unfit) and not READINESS.search(setup.out)
+    assert ("ollama pull gemma4:12b" in setup.out) is any(key == "answer_model" for _, key in unfit)
 
 
 def test_unknown_capabilities_are_not_an_error(setup):
@@ -398,8 +407,9 @@ def test_an_existing_file_with_a_board_that_cannot_be_read_fails(setup, extra):
     setup.gh.fail_on("get_members", GitHubError("gh: Not Found (HTTP 404)"))
     assert setup.run() == 1
     assert "Could not read the members list of o/r" in setup.out
-    assert "Nothing is missing" not in setup.out and " works" not in setup.out
-    assert "could not be read" in setup.err and "Check the `repo` line" in setup.err
+    assert not READINESS.search(setup.out + setup.err)
+    assert "could not be read" in setup.err
+    assert "Check your connection, `AINET_REPO` if you set it, and the `repo` line in that file." in setup.err
 
 
 def test_a_new_file_says_at_the_end_that_the_list_could_not_be_read(setup):
@@ -429,8 +439,8 @@ def test_a_cloud_copy_is_never_the_matching_model(setup):
 
 @pytest.mark.parametrize("extra, line, not_said", [
     ("", 'embed_model = "embeddinggemma"', "answer_model ="),
-    ('embed_model = "embeddinggemma"\n', 'answer_model = "name of a model" (`ollama list` shows the names)', None),
-    (BOTH, None, "add this line"),
+    ('embed_model = "embeddinggemma"\n', 'answer_model = "gemma4:12b"', "To search as well"),
+    (BOTH, None, "as well"),
 ])
 def test_an_existing_file_is_told_which_line_to_add(setup, extra, line, not_said):
     setup.existing(OWN + extra)
@@ -447,11 +457,11 @@ def test_an_existing_file_is_told_which_line_to_add(setup, extra, line, not_said
     (lambda path: (path.parent.mkdir(), path.symlink_to(path.parent / "gone" / "target")), 1),  # cannot be written
 ])
 def test_the_settings_path_is_cleaned_before_it_is_printed(setup, tmp_path, monkeypatch, make, code):
-    path = tmp_path / "\x1b[31mred" / "config.toml"
+    path = tmp_path / "\x1b[31mred\n\tline" / "config.toml"
     monkeypatch.setenv("AINET_CONFIG", str(path))
     make(path)
     assert setup.run("3") == code, setup.err
-    assert "[31mred" in setup.out + setup.err and "\x1b" not in setup.out + setup.err
+    assert "[31mred line/config.toml" in setup.out + setup.err and "\x1b" not in setup.out + setup.err
 
 
 HOSTILE = "bad\x1b[31m\nYou are on the members list."
@@ -475,7 +485,8 @@ def test_a_github_error_stays_on_its_line(setup, method, stream):
 def test_a_model_name_from_the_file_stays_on_its_line(setup):
     setup.existing(OWN + 'embed_model = "bad\\u001b[31m\\nname"\n')
     assert setup.run() == 1
-    assert "\x1b" not in setup.out and "bad[31m name: missing. Run `ollama pull bad[31m name`." in setup.out
+    assert "embed_model: the name in the settings file is not a usable model name. Correct that line." in setup.out
+    assert "\x1b" not in setup.out and "bad" not in setup.out and "ollama pull bad" not in setup.out
 
 
 @pytest.mark.parametrize("lines", [[b"\xff\n"], [b"1\n", b"\xff\n"]])
@@ -484,3 +495,143 @@ def test_an_answer_that_is_not_utf8_writes_nothing(setup, lines):
     stdin = SimpleNamespace(readline=lambda: lines.pop(0).decode("utf-8"))
     assert main(["setup"], gh=setup.gh, post=setup.post, stdin=stdin, stdout=out, stderr=err) == 1
     assert err.getvalue() == "Nothing was written.\n" and not setup.path.exists() and not lines
+
+
+READINESS = re.compile(r"set up for|\bready\b|\bworks\b|will work|Nothing is missing")
+
+
+@pytest.mark.parametrize("fails", ["validation", "interrupt"])
+def test_nothing_is_left_behind_when_the_settings_do_not_pass(setup, monkeypatch, fails):
+    def load(path):
+        raise ConfigError("no") if fails == "validation" else KeyboardInterrupt
+
+    monkeypatch.setattr(ainet.cli, "load_config", load)
+    assert setup.run("3") == (1 if fails == "validation" else 130)
+    assert list(setup.path.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize("passes", [True, False])
+def test_a_file_made_meanwhile_is_neither_written_over_nor_removed(setup, monkeypatch, passes):
+    def load(path):
+        setup.path.write_text("theirs")
+        if not passes:
+            raise ConfigError("no")
+
+    monkeypatch.setattr(ainet.cli, "load_config", load)
+    assert setup.run("3") == 1
+    assert setup.path.read_text() == "theirs" and list(setup.path.parent.iterdir()) == [setup.path]
+
+
+def test_a_settings_folder_that_cannot_be_made_is_reported(setup, tmp_path, monkeypatch):
+    (tmp_path / "a-file").write_text("")
+    monkeypatch.setenv("AINET_CONFIG", str(tmp_path / "a-file" / "config.toml"))
+    assert setup.run("3") == 1
+    assert setup.err.startswith("Could not write ") and "a-file" in setup.err
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
+def test_a_settings_folder_that_cannot_be_written_is_reported(setup):
+    setup.path.parent.mkdir()
+    setup.path.parent.chmod(0o500)
+    try:
+        assert setup.run("3") == 1
+        assert setup.err.startswith("Could not write ") and not setup.path.exists()
+    finally:
+        setup.path.parent.chmod(0o700)
+
+
+@pytest.mark.parametrize("key", ["embed_model", "answer_model"])
+@pytest.mark.parametrize("name", ["x; rm -rf ~", "$(reboot)", "-flag", 'a\\"b'])
+def test_an_unusable_name_in_the_file_is_never_put_in_a_command(setup, key, name):
+    names = {"embed_model": "embeddinggemma", "answer_model": "gemma4:12b"} | {key: name}
+    setup.existing(OWN + "".join(f'{k} = "{v}"\n' for k, v in names.items()))
+    assert setup.run() == 1
+    assert f"{key}: the name in the settings file is not a usable model name. Correct that line." in setup.out
+    assert f"ollama pull {name}" not in setup.out and not READINESS.search(setup.out)
+
+
+def test_a_model_that_cannot_embed_is_not_the_matching_model(setup):
+    wrong = completes("embeddinggemma:latest")
+    setup.post.models = [wrong]
+    assert setup.run("2") == 1
+    assert "matching model is missing" in setup.err and not setup.path.exists()
+    setup.post.models = [wrong, {"name": "embeddinggemma:300m", "capabilities": ["embedding"]}]
+    assert setup.run("2") == 0, setup.err
+    assert load_config(setup.path).embed_model == "embeddinggemma:300m"
+
+
+def test_a_member_not_on_the_list_is_told_at_the_end(setup):
+    setup.gh.members = {"ann"}
+    setup.existing(OWN + BOTH)
+    assert setup.run() == 0, setup.err
+    assert setup.out.splitlines()[-1] == (
+        "Nothing is missing on this computer, but your posts will not be counted, and `serve` will refuse,"
+        " until the repository owner adds you."
+    )
+    assert "Nothing is missing for this path." not in setup.out
+
+
+@pytest.mark.parametrize("extra, steps", [
+    ("", ["https://ollama.com", "start it", "ollama pull embeddinggemma", 'embed_model = "embeddinggemma"',
+          "Run `ainet setup` again"]),
+    ('answer_model = "gemma4:12b"\n', ["https://ollama.com", "ollama pull embeddinggemma",
+                                       'embed_model = "embeddinggemma"', "Run `ainet setup` again"]),
+    ('embed_model = "embeddinggemma"\n', ["ollama pull gemma4:12b", "about 8 GB", "writes text",
+                                          'answer_model = "gemma4:12b"', "Run `ainet setup` again"]),
+])
+def test_the_way_up_a_path_has_every_step_in_order(setup, extra, steps):
+    setup.existing(OWN + extra)
+    setup.run()
+    found = [setup.out.find(step) for step in steps]
+    assert -1 not in found and found == sorted(found), setup.out
+
+
+def test_an_unreachable_server_prints_no_escape_from_the_file(setup):
+    setup.existing(OWN + 'embed_model = "embeddinggemma"\nollama_url = "http://127.0.0.1:1/#\\u001b[31m"\n')
+    setup.post.fail_once(ConnectionRefusedError())
+    assert setup.run() == 1
+    assert "not running at http://127.0.0.1:1/#[31m" in setup.err and "\x1b" not in setup.err
+
+
+def test_no_command_runs_on_ainet_repo_alone(setup, monkeypatch):
+    monkeypatch.setenv("AINET_REPO", "o/r")
+    err = io.StringIO()
+    assert main(["sync"], gh=setup.gh, stderr=err) == 1
+    assert "`ainet setup`" in err.getvalue() and not setup.gh.calls and not setup.home.exists()
+
+
+def test_a_path_setting_that_is_not_a_string_is_reported(setup):
+    setup.existing(OWN + "db_path = 5\n")
+    assert setup.run() == 1
+    assert setup.err == "ainet: db_path must be a string\n"
+
+
+NEXT = [
+    "Next:",
+    "  ainet ask --type fix 'your question'",
+    '  ainet donate --type fix --question-file question.txt --answer-file answer.txt --model "name of the model"',
+    "  ainet serve",
+    "      Answers others' questions and posts each answer without asking you.",
+]
+
+
+def test_each_next_command_is_alone_on_its_line(setup):
+    assert setup.run("1", "1") == 0
+    assert setup.out.splitlines()[-len(NEXT):] == NEXT
+    setup.path.unlink()
+    assert setup.run("3") == 0
+    assert setup.out.splitlines()[-2:] == ["  ainet check NUMBER", "      Read the answers to a question."]
+
+
+def test_a_new_member_not_on_the_list_is_told_when_serve_will_work(setup):
+    setup.gh.members = {"ann"}
+    assert setup.run("1", "1") == 0
+    assert setup.out.splitlines()[-len(NEXT) - 1:] == [
+        *NEXT, "      `serve` will work once you are on the members list.",
+    ]
+
+
+def test_a_rejected_login_offers_the_token_first(setup):
+    setup.gh.fail_on("viewer", GitHubError("no"))
+    assert setup.run("3") == 1
+    assert "`GH_TOKEN` (recommended, see step 4 in the README) or run `gh auth login`" in setup.err

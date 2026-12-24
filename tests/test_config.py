@@ -171,7 +171,8 @@ BAD = [
     *[(key, value) for key in WHOLE for value in ("0", "-1", "1.5", "true", '"90"')],
     *[("vote_wait_hours", value) for value in ("-1", "1.5", "false", '"6"')],
     *[("match_threshold", value) for value in ("2", "-0.1", "nan", "true", '"0.8"')],
-    *[(key, value) for key in ("repo", "answer_model", "embed_model", "ollama_url") for value in ("5", '["x"]')],
+    *[(key, value) for key in ("repo", "answer_model", "embed_model", "ollama_url", "db_path", "asks_log")
+      for value in ("5", '["x"]')],
 ]
 
 
@@ -225,4 +226,10 @@ def test_with_no_settings_file_the_error_says_to_run_setup(tmp_path):
 def test_a_file_without_repo_still_says_to_set_it_there(tmp_path):
     (tmp_path / "config.toml").write_text('embed_model = "e"\n')
     with pytest.raises(ConfigError, match=r"missing config key: repo \(set it in "):
+        load_config(tmp_path / "config.toml")
+
+
+def test_ainet_repo_does_not_stand_in_for_a_settings_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("AINET_REPO", "o/r")
+    with pytest.raises(ConfigError, match="no settings file at .*Run `ainet setup`"):
         load_config(tmp_path / "config.toml")
