@@ -539,6 +539,11 @@ def _is_embed_model(name: str, wanted: str) -> bool:
     return name == wanted or name.startswith(wanted + ":")
 
 
+def _has(names: list[str], model: str) -> bool:
+    """Whether Ollama would find `model` among `names`: it reads a name without a tag as `:latest`."""
+    return model in names or f"{model}:latest" in names
+
+
 def _installed_models(ctx: Context, cfg: Config) -> list[tuple[str, list | None]] | None:
     """What Ollama has, or None after saying why it could not be asked."""
     try:
@@ -574,9 +579,7 @@ def _report_settings(ctx: Context, path: Path, cfg: Config) -> int:
     if models is None:
         return 1
     names = [name for name, _ in models]
-    checks = [(cfg.embed_model, any(_is_embed_model(name, cfg.embed_model) for name in names))]
-    if cfg.answer_model:  # without a tag, Ollama reads a name as `:latest`
-        checks.append((cfg.answer_model, cfg.answer_model in names or f"{cfg.answer_model}:latest" in names))
+    checks = [(model, _has(names, model)) for model in (cfg.embed_model, cfg.answer_model) if model]
     for model, present in checks:
         fix = "installed." if present else f"missing. Run `ollama pull {model}`."
         print(one_line(f"{model}: {fix}"), file=ctx.stdout)
@@ -601,11 +604,13 @@ def _new_settings(ctx: Context, path: Path, repo: str) -> int:
         models = _installed_models(ctx, Config(repo))  # there is no file yet, so the server is at its usual address
         if models is None:
             return 1
-        if not any(_is_embed_model(name, DEFAULT_EMBED_MODEL) for name, _ in models):
+        matching = [name for name, _ in models if name.isprintable() and _is_embed_model(name, DEFAULT_EMBED_MODEL)]
+        if not matching:
             return _refuse(
                 ctx, f"The matching model is missing. Run `ollama pull {DEFAULT_EMBED_MODEL}`, then `ainet setup` again."
             )
-        values["embed_model"] = DEFAULT_EMBED_MODEL
+        # A copy with another tag is written by its full name: the bare name would mean `:latest`, which is not there.
+        values["embed_model"] = DEFAULT_EMBED_MODEL if _has(matching, DEFAULT_EMBED_MODEL) else matching[0]
     if choice == "1":
         answerers = [
             name for name, capabilities in models

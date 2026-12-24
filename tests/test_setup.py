@@ -158,16 +158,31 @@ def test_a_missing_matching_model_writes_nothing(setup, choice):
     assert not setup.path.exists()
 
 
-@pytest.mark.parametrize("name, counts", [
-    ("embeddinggemma", True), ("embeddinggemma:latest", True), ("embeddinggemma:300m", True),
-    ("embeddinggemma-other", False), ("my-embeddinggemma", False),
+@pytest.mark.parametrize("name, written", [
+    ("embeddinggemma", "embeddinggemma"), ("embeddinggemma:latest", "embeddinggemma"),
+    ("embeddinggemma:300m", "embeddinggemma:300m"),  # the bare name would mean `:latest`, which is not installed
+    ("embeddinggemma-other", None), ("my-embeddinggemma", None), ("embeddinggemma:\x1b[31m", None),
 ])
-def test_which_names_are_the_matching_model(setup, name, counts):
+def test_which_names_are_the_matching_model(setup, name, written):
     setup.post.models = [{"name": name, "capabilities": ["embedding"]}]
-    assert setup.run("2") == (0 if counts else 1)
-    assert setup.path.exists() is counts
-    if counts:
-        assert setup.path.read_text(encoding="utf-8") == REPO_LINE + EMBED_LINE
+    assert setup.run("2") == (0 if written else 1)
+    assert setup.path.exists() is bool(written)
+    if written:
+        assert setup.path.read_text(encoding="utf-8") == REPO_LINE + f'embed_model = "{written}"\n'
+        assert setup.run() == 0, setup.out  # and the check of the file just written agrees
+
+
+def test_a_plain_copy_of_the_matching_model_is_preferred_to_a_tagged_one(setup):
+    setup.post.models = [{"name": "embeddinggemma:300m"}, {"name": "embeddinggemma:latest"}]
+    assert setup.run("2") == 0
+    assert setup.path.read_text(encoding="utf-8") == REPO_LINE + EMBED_LINE
+
+
+def test_an_existing_file_naming_the_plain_matching_model_is_not_satisfied_by_another_tag(setup):
+    setup.post.models = [{"name": "embeddinggemma:300m", "capabilities": ["embedding"]}]
+    setup.existing(REPO_LINE + EMBED_LINE)
+    assert setup.run() == 1
+    assert "embeddinggemma: missing. Run `ollama pull embeddinggemma`." in setup.out
 
 
 def test_no_model_that_can_answer_writes_nothing(setup):
