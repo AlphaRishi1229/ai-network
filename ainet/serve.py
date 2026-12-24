@@ -6,11 +6,13 @@ from datetime import datetime, timedelta
 from ainet.config import Config
 from ainet.format import PostError, parse_post, render_answer
 from ainet.gh import GitHub, GitHubError
-from ainet.llm import MAX_REFERENCES, ModelUnavailable, build_answer_prompt, generate
+from ainet.llm import (
+    MAX_REFERENCES, ModelUnavailable, build_answer_prompt, build_vote_prompt, generate, parse_vote,
+)
 from ainet.rank import counted, rank, scores
 from ainet.search import index_missing, nearest
 from ainet.secrets import find_secrets
-from ainet.store import Question, Store
+from ainet.store import Answer, Question, Store
 from ainet.sync import expires_days, sync
 from ainet.textsafe import clean_for_terminal, outgoing
 
@@ -43,9 +45,9 @@ def _cooldown_end(now: str) -> str:
     return until.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _cool(state: ServeState, number: int, now: str) -> None:
+def _cool(retry_after: dict[int, str], number: int, now: str) -> None:
     """Leave the question alone for a while."""
-    state.retry_after[number] = _cooldown_end(now)
+    retry_after[number] = _cooldown_end(now)
 
 
 def _in_force(retry_after: dict[int, str], now: str) -> dict[int, str]:
@@ -139,8 +141,56 @@ def _reason_not_to_post(
     return None
 
 
+def _votable(
+    store: Store, cfg: Config, viewer: str, now: str, state: ServeState
+) -> list[tuple[Question, list[Answer]]]:
+    """(question, answers to choose among) of each question ready for this volunteer's vote, in number order."""
+    waited_since = datetime.fromisoformat(now) - timedelta(hours=cfg.vote_wait_hours)
+    votable = []
+    for q in store.questions():
+        if q.number in state.vote_retry_after or q.donated or store.is_expired(q, now):
+            continue
+        answers = store.answers(q.number)
+        if len(answers) < cfg.max_answers and datetime.fromisoformat(q.created_at) > waited_since:
+            continue
+        others = [a for a in answers if a.author != viewer]
+        voted = any(r.user == viewer and r.content == "rocket" for a in answers for r in store.reactions(a.comment_id))
+        if len(others) >= 2 and not voted:
+            votable.append((q, others))
+    return votable
+
+
+def _vote(gh: GitHub, store: Store, cfg: Config, post, viewer: str, now: str, state: ServeState) -> list[Action]:
+    actions = []
+    for q, answers in _votable(store, cfg, viewer, now, state):
+        prompt = build_vote_prompt(q.text, [a.text for a in answers])
+        try:
+            reply = generate(prompt, cfg, post)
+        except ModelUnavailable as e:
+            if e.server_level:  # no fault of the question's
+                actions.append(Action("error", 0, str(e)))
+            else:
+                _cool(state.vote_retry_after, q.number, now)
+                actions.append(Action("error", q.number, str(e)))
+            break
+        choice = parse_vote(reply, len(answers))
+        if choice is None:
+            _cool(state.vote_retry_after, q.number, now)
+            actions.append(Action("error", q.number, "unreadable vote"))
+            continue
+        chosen = answers[choice - 1].comment_id
+        try:
+            gh.react(chosen, "rocket")
+        except GitHubError as e:
+            _cool(state.vote_retry_after, q.number, now)
+            actions.append(_github_error(q.number, e))
+            break
+        actions.append(Action("voted", q.number, f"answer {chosen}"))
+    return actions
+
+
 def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: ServeState) -> list[Action]:
-    """Sync, index and answer, updating `state`."""
+    """Sync, index, answer and vote, updating `state`."""
     try:
         viewer = gh.viewer()
         sync(gh, store, now)
@@ -161,7 +211,7 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
         trouble = e
     actions = []
     for number in sorted(failed - cooling):
-        _cool(state, number, now)
+        _cool(state.retry_after, number, now)
         actions.append(Action("error", number, "could not be embedded; will be retried later"))
     if trouble:
         # shortcut: each unembeddable question ends one cycle, fine for a small trusted board; batch or cap embed
@@ -181,23 +231,25 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
                 state.spent[q.author].pop()  # the entry appended just above
                 actions.append(Action("error", 0, str(e)))
             else:
-                _cool(state, q.number, now)
+                _cool(state.retry_after, q.number, now)
                 actions.append(Action("error", q.number, str(e)))
             break  # any failure of the model server ends the cycle
         body, refusal = _checked(reply, cfg.answer_model)
         if refusal:
-            _cool(state, q.number, now)
+            _cool(state.retry_after, q.number, now)
             actions.append(Action("error", q.number, refusal))
             continue
         try:
             if reason := _reason_not_to_post(gh, store, cfg, members, viewer, q, now):
-                _cool(state, q.number, now)
+                _cool(state.retry_after, q.number, now)
                 actions.append(Action("skipped", q.number, reason))
                 continue
             gh.create_comment(q.number, body)
         except GitHubError as e:
-            _cool(state, q.number, now)
+            _cool(state.retry_after, q.number, now)
             actions.append(_github_error(q.number, e))
             break
         actions.append(Action("answered", q.number, ""))
+    else:  # nothing above ended the cycle
+        actions += _vote(gh, store, cfg, post, viewer, now, state)
     return actions

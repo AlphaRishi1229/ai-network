@@ -45,10 +45,13 @@ def test_eligibility(env):
         env.question(n, author="dan", donated=True)  # donations do not count toward the cap
     env.question(8, author="dan")
     env.question(7, author="bob")
+    env.post.vote_reply("1")
     actions = serve_once(**env.args)
     expected = [7, 8, *range(10, 20)]
     assert answered(actions) == expected
-    assert [a.question for a in actions] == expected and len(env.post.prompts) == 12  # the others are never tried
+    # The others are never tried; question 3 is full, so it gets a vote and nothing else.
+    assert [(a.kind, a.question) for a in actions] == [*[("answered", n) for n in expected], ("voted", 3)]
+    assert len(env.post.prompts) == 13
 
 
 def test_the_daily_cap_is_on_generations_whatever_the_age_of_the_questions(env):
@@ -135,7 +138,8 @@ def test_recheck_before_posting(env, change, reason):
             env.gh.issues[1]["body"] = render_question("question 1", expires_days=1)
 
     env.gh.on_list_comments(1, later)
-    assert serve_once(**env.args) == [Action("skipped", 1, reason)] and env.gh.posted_comments == []
+    args = env.args | {"cfg": replace(env.cfg, vote_wait_hours=100)}  # two answers 48 hours old: no vote yet
+    assert serve_once(**args) == [Action("skipped", 1, reason)] and env.gh.posted_comments == []
     assert env.args["state"].retry_after == {1: NOW_PLUS_6H}
 
 

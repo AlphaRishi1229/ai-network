@@ -1,0 +1,188 @@
+"""The voting pass of `serve`: which questions get this volunteer's one vote, and what the model is shown."""
+
+from dataclasses import replace
+
+import pytest
+from conftest import NOW
+
+from ainet.format import render_answer
+from ainet.gh import GitHubError
+from ainet.llm import VOTE_RULES, ModelUnavailable, build_vote_prompt, parse_vote
+from ainet.serve import Action, serve_once
+
+NOW_PLUS_5H59 = "2026-12-24T05:59:00Z"
+NOW_PLUS_6H = "2026-12-24T06:00:00Z"
+LATER = "2026-12-24T06:00:01Z"
+
+
+def voted(actions):
+    return [a.question for a in actions if a.kind == "voted"]
+
+
+def cycle(env, now=NOW):
+    return serve_once(**(env.args | {"now": now}))
+
+
+def full(env, number, author="me"):
+    env.question(number, author=author, answer_authors=["bob", "cat", "dan"])
+
+
+def test_vote_waits_for_a_full_question_or_six_hours(env):
+    env.question(1, author="me", answer_authors=["bob", "cat"])                   # two answers, one hour old: not yet
+    env.question(2, author="me", answer_authors=["bob", "cat"], age_hours=7)
+    env.question(3, author="me", answer_authors=["bob", "cat", "dan"])
+    env.question(4, author="me", answer_authors=["bob", "cat"], age_hours=7, donated=True)
+    env.question(5, author="me", answer_authors=["bob", "cat", "dan"], age_hours=24 * 91)
+    env.post.vote_reply("2"); actions = serve_once(**env.args)
+    assert sorted(env.gh.reactions_made) == sorted([(env.comment_id(2, "cat"), "rocket"), (env.comment_id(3, "cat"), "rocket")])
+    assert [a.question for a in actions if a.kind == "voted"] == [2, 3]
+    env.gh.reactions_made.clear(); serve_once(**env.args); assert env.gh.reactions_made == []     # no second vote
+
+
+def test_the_wait_and_the_full_count_come_from_the_config(env):
+    env.question(1, author="me", answer_authors=["bob", "cat"], age_hours=6)  # exactly the usual wait
+    env.question(2, author="me", answer_authors=["bob", "cat"], age_hours=3)
+    env.post.vote_reply("1")
+    assert voted(cycle(env)) == [1]
+    assert voted(serve_once(**(env.args | {"cfg": replace(env.cfg, vote_wait_hours=4)}))) == []
+    assert voted(serve_once(**(env.args | {"cfg": replace(env.cfg, max_answers=2)}))) == [2]
+
+
+def test_own_answer_is_never_an_option(env):
+    env.question(1, author="ann", answer_authors=["me", "bob", "cat"]); env.post.vote_reply("1")
+    serve_once(**env.args)
+    assert env.gh.reactions_made == [(env.comment_id(1, "bob"), "rocket")] and "answer by me" not in env.post.prompts[-1]
+
+
+@pytest.mark.parametrize("authors", [[], ["bob"], ["me"], ["me", "bob"]])
+def test_fewer_than_two_answers_by_others_get_no_vote(env, authors):
+    env.question(1, author="me", answer_authors=authors, age_hours=7)
+    env.post.vote_reply("1")
+    assert serve_once(**env.args) == [] and env.post.prompts == [] and env.gh.reactions_made == []
+
+
+@pytest.mark.parametrize("on", ["bob", "me"])
+def test_a_rocket_by_the_viewer_on_any_answer_means_already_voted(env, on):
+    env.question(1, author="ann", answer_authors=["me", "bob", "cat"])
+    env.gh.add_reaction(env.comment_id(1, on), "me", "rocket")
+    env.post.vote_reply("1")
+    assert serve_once(**env.args) == [] and env.post.prompts == []
+
+
+def test_other_reactions_do_not_count_as_the_viewers_vote(env):
+    full(env, 1)
+    env.gh.add_reaction(env.comment_id(1, "bob"), "me", "+1")
+    env.gh.add_reaction(env.comment_id(1, "cat"), "eve", "rocket")
+    env.post.vote_reply("3")
+    assert serve_once(**env.args) == [Action("voted", 1, f"answer {env.comment_id(1, 'dan')}")]
+
+
+def test_the_answers_are_offered_in_creation_order(env):
+    full(env, 1)
+    env.gh.add_comment(1, 1, "eve", render_answer("answer by eve", "m", [], False), created_at=NOW)  # lowest id, newest
+    env.gh.add_reaction(env.comment_id(1, "dan"), "ann", "+1")  # ranked first, still offered third
+    env.post.vote_reply("4")
+    serve_once(**env.args)
+    p = env.post.prompts[-1]
+    assert all(f"\n{n}. answer by {who}\n" in p + "\n" for n, who in enumerate(["bob", "cat", "dan", "eve"], 1))
+    assert env.gh.reactions_made == [(1, "rocket")]
+
+
+def test_vote_prompt_shape(env):
+    env.question(1, author="me", text="which?", answer_authors=["bob", "cat", "dan"], answer_texts={"bob": "x" * 5000})
+    env.post.vote_reply("1"); serve_once(**env.args); p = env.post.prompts[-1]
+    assert p.startswith(VOTE_RULES) and "which?" in p and "x" * 1201 not in p and "\n3. " in p
+
+
+def test_vote_prompt_labels_and_cuts():
+    prompt = build_vote_prompt("why?", ["a", "b"])
+    assert prompt == f"{VOTE_RULES}\nQuestion:\nwhy?\n\n1. a\n\n2. b\n"
+    long = build_vote_prompt("q" * 5000, ["a" * 5000, "b"])
+    assert "q" * 2000 in long and "q" * 2001 not in long and "a" * 1200 in long and "a" * 1201 not in long
+
+
+def test_parse_vote_accepts_only_a_bare_number():
+    assert (parse_vote("2", 3), parse_vote(" 2.\n", 3)) == (2, 2)
+    assert [parse_vote(r, 3) for r in ("Of 3 answers, 1 is best", "0", "4", "two", "", "2 3")] == [None] * 6
+    assert [parse_vote(r, 3) for r in ("2..", "+2", "-1", "02", "\u00b2", "\u0662", "1" * 5000)] == [None] * 7
+
+
+def test_unreadable_vote_is_not_retried(env):
+    env.question(1, author="me", answer_authors=["bob", "cat", "dan"]); env.post.vote_reply("the second one")
+    assert [a.detail for a in serve_once(**env.args) if a.kind == "error"] == ["unreadable vote"]
+    assert env.gh.reactions_made == [] and 1 in env.args["state"].vote_retry_after
+    assert serve_once(**env.args) == []                              # cooling: not asked again this soon
+
+
+def test_an_unreadable_vote_does_not_stop_the_next_question(env):
+    full(env, 1); full(env, 2)
+    env.post.reply_text("neither")
+    env.post.reply_text("1")
+    assert [(a.kind, a.question) for a in serve_once(**env.args)] == [("error", 1), ("voted", 2)]
+    assert env.args["state"].vote_retry_after == {1: NOW_PLUS_6H} and env.args["state"].retry_after == {}
+
+
+def test_a_question_cooling_for_votes_is_voted_on_again_after_six_hours(env):
+    full(env, 1); env.post.vote_reply("hm")
+    cycle(env); env.post.vote_reply("1")
+    assert cycle(env, now=NOW_PLUS_5H59) == [] and len(env.post.prompts) == 1
+    assert voted(cycle(env, now=LATER)) == [1]
+
+
+def test_github_error_while_voting(env):
+    env.question(1, author="me", answer_authors=["bob", "cat", "dan"]); env.post.vote_reply("1")
+    env.gh.fail_on("react", GitHubError("HTTP 403: locked"))
+    assert [a.kind for a in serve_once(**env.args)] == ["error"] and 1 in env.args["state"].vote_retry_after
+
+
+def test_a_github_error_while_voting_ends_the_cycle(env):
+    full(env, 1); full(env, 2); env.post.vote_reply("1")
+    env.gh.fail_on("react", GitHubError("HTTP 403: locked\x07"))
+    assert serve_once(**env.args) == [Action("error", 1, "HTTP 403: locked", github_error=True)]
+    assert set(env.args["state"].vote_retry_after) == {1} and len(env.post.prompts) == 1
+    assert voted(serve_once(**env.args)) == [2]
+
+
+@pytest.mark.parametrize("kind", ["unreachable", "missing-model"])
+def test_a_server_level_failure_while_voting_cools_nothing_and_ends_the_cycle(env, kind):
+    full(env, 1); full(env, 2); env.post.vote_reply("1")
+    env.post.fail_generate_once(ModelUnavailable("x", kind=kind))
+    assert serve_once(**env.args) == [Action("error", 0, "x")] and len(env.post.prompts) == 1
+    assert env.args["state"].vote_retry_after == {}
+    assert voted(serve_once(**env.args)) == [1, 2]
+
+
+@pytest.mark.parametrize("kind", ["timeout", "http", "malformed"])
+def test_another_model_failure_while_voting_cools_the_question_and_ends_the_cycle(env, kind):
+    full(env, 1); full(env, 2); env.post.vote_reply("1")
+    env.post.fail_generate_once(ModelUnavailable("x", kind=kind))
+    assert serve_once(**env.args) == [Action("error", 1, "x")] and len(env.post.prompts) == 1
+    state = env.args["state"]
+    assert state.vote_retry_after == {1: NOW_PLUS_6H} and state.retry_after == {}
+    assert voted(serve_once(**env.args)) == [2]
+
+
+def test_voting_follows_answering_and_costs_no_allowance(env):
+    full(env, 1, author="ann")
+    env.question(2, author="ann")
+    env.question(3, author="ann")
+    env.post.reply_text("  ")  # question 2: an unusable answer does not end the cycle
+    env.post.vote_reply("1")
+    args = env.args | {"cfg": replace(env.cfg, daily_cap_per_asker=2)}  # both generations go on answers
+    assert [(a.kind, a.question) for a in serve_once(**args)] == [("error", 2), ("answered", 3), ("voted", 1)]
+    assert env.args["state"].spent == {"ann": [NOW, NOW]}
+
+
+@pytest.mark.parametrize("break_it", [
+    lambda env: env.post.fail_generate_once(ModelUnavailable("x", kind="unreachable")),
+    lambda env: env.post.fail_generate_once(ModelUnavailable("x", kind="timeout")),
+    lambda env: env.gh.fail_on("create_comment"),
+    lambda env: env.post.fail_once(ModelUnavailable("x", kind="http")),  # while indexing
+], ids=["unreachable", "timeout", "github", "indexing"])
+def test_no_vote_once_the_answering_pass_has_ended_the_cycle(env, break_it):
+    full(env, 1, author="ann")
+    env.question(2, author="ann")
+    env.post.vote_reply("1")
+    break_it(env)
+    serve_once(**env.args)
+    assert env.gh.reactions_made == [] and not any(p.startswith(VOTE_RULES) for p in env.post.prompts)

@@ -3,6 +3,7 @@
 import pytest
 
 from ainet.format import parse_post
+from ainet.llm import VOTE_RULES
 from ainet.sync import sync
 from conftest import NOW, FakePost
 
@@ -87,4 +88,11 @@ def test_fake_post_fails_every_generate_until_told_to_stop(fake_post):
 def test_fake_post_stop_failing_lets_generate_reply_again(fake_post):
     fake_post.fail_every_generate(TimeoutError())
     fake_post.stop_failing()
+    assert fake_post("u/api/generate", {"prompt": "p"}, 1) == {"response": "model answer"}
+
+
+def test_fake_post_vote_reply_answers_vote_prompts_only(fake_post):
+    fake_post.vote_reply("2")
+    for _ in range(2):
+        assert fake_post("u/api/generate", {"prompt": VOTE_RULES + "q"}, 1) == {"response": "2"}
     assert fake_post("u/api/generate", {"prompt": "p"}, 1) == {"response": "model answer"}

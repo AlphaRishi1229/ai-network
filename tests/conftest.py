@@ -13,6 +13,7 @@ from ainet.cli import main
 from ainet.config import Config
 from ainet.format import parse_post, render_answer, render_question, title_for
 from ainet.gh import REACTIONS, GitHubError
+from ainet.llm import VOTE_RULES
 from ainet.serve import ServeState
 from ainet.store import Answer, Question, Reaction, Store
 
@@ -196,6 +197,7 @@ class FakePost:
         self._failures, self._generate_failures = [], []
         self._generate_failure = None
         self._all_equal = False
+        self._vote_reply = None
 
     @staticmethod
     def vector(text):
@@ -211,6 +213,10 @@ class FakePost:
 
     def reply_text(self, text):
         self._texts.append(text)
+
+    def vote_reply(self, text):
+        """Reply to every vote prompt with `text`."""
+        self._vote_reply = text
 
     def fail_once(self, exc):
         self._failures.append(exc)
@@ -242,6 +248,8 @@ class FakePost:
             raise self._generate_failure
         if self._replies:
             return self._replies.pop(0)
+        if generating and self._vote_reply is not None and payload["prompt"].startswith(VOTE_RULES):
+            return {"response": self._vote_reply}
         if generating:
             return {"response": self._texts.pop(0) if self._texts else "model answer"}
         if self._vectors:
