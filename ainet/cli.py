@@ -97,10 +97,23 @@ def show_question(store: Store, number: int, now: str, out: TextIO) -> None:
         store.set_meta(f"shown:{a.comment_id}", a.updated_at)
 
 
+def _discard_typed_ahead(stdin: TextIO) -> None:
+    """Drop keys typed before the prompt appeared, so that they cannot answer it."""
+    try:
+        import termios
+    except ImportError:  # Windows
+        return
+    try:
+        termios.tcflush(stdin.fileno(), termios.TCIFLUSH)
+    except (termios.error, OSError, ValueError, AttributeError):  # io.UnsupportedOperation is an OSError
+        pass
+
+
 def confirm(prompt: str, stdin: TextIO, stdout: TextIO) -> bool:
     """True only when a person at a terminal types exactly `y`."""
     if not stdin.isatty():
         return False
+    _discard_typed_ahead(stdin)
     print(prompt, end=" ", file=stdout, flush=True)
     return stdin.readline().rstrip("\n") == "y"
 
@@ -265,9 +278,13 @@ def _ask(ctx: Context, args: argparse.Namespace) -> int:
     try:
         return _search_and_post(ctx, title, body, matches, entry)
     finally:  # exactly one line, however the rest went
-        ctx.cfg.asks_log.parent.mkdir(parents=True, exist_ok=True)
-        with ctx.cfg.asks_log.open("a", encoding="utf-8") as log:
-            log.write(json.dumps(entry) + "\n")
+        # A failed write must not turn a successful post into a failure, which would invite posting it again.
+        try:
+            ctx.cfg.asks_log.parent.mkdir(parents=True, exist_ok=True)
+            with ctx.cfg.asks_log.open("a", encoding="utf-8") as log:
+                log.write(json.dumps(entry) + "\n")
+        except OSError as e:
+            print(clean_for_terminal(f"Could not write the asks log: {e}"), file=ctx.stderr)
 
 
 # name: (function, help, [(argument, add_argument keywords)])

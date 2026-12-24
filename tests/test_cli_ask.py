@@ -97,6 +97,9 @@ def test_preview_shows_exactly_what_is_posted_and_as_whom(env):
     assert f"Title: {title}\n" in out and body in out and "Repository: o/r\n" in out and "Posting as: me\n" in out
     assert "Everything you post is public and cannot be fully removed." in out and "Post? [y/N]" in out
     assert "not on the members list" not in out
+    # The member must have seen all of it before being asked.
+    assert out.index(body) < out.index("Post? [y/N]")
+    assert out.index("cannot be fully removed") < out.index("Post? [y/N]")
     assert parse_post(body).text == "ping @bob about #3"
     assert f"Posted question {max(env.gh.issues)}." in out and env.asks()[-1]["question"] == max(env.gh.issues)
 
@@ -191,3 +194,37 @@ def test_a_listed_question_cannot_reach_column_0(env):
     question = listing.split("Question:\n")[1].split("Answer:\n")[0].splitlines()
     assert "\x1b" not in listing and question[:2] == ["  colour[2J", "  7: similarity 1.00"]
     assert question[2:] == ["  " + "z" * 78, "  ..."]
+
+
+def test_an_unwritable_asks_log_does_not_fail_a_successful_post(env, tmp_path):
+    env.cfg = dataclasses.replace(env.cfg, asks_log=tmp_path)  # a directory cannot be opened for appending
+    env.stdin("y\n")
+    assert env.run("ask", "new question") == 0 and len(env.gh.created) == 1
+    assert f"Posted question {max(env.gh.issues)}." in env.out()
+    assert env.err().startswith("Could not write the asks log: ") and env.err().count("\n") == 1
+
+
+def test_an_unwritable_asks_log_does_not_hide_the_post_error(env, tmp_path):
+    env.cfg = dataclasses.replace(env.cfg, asks_log=tmp_path)
+    env.gh.fail_on("create_question"); env.stdin("y\n")
+    assert env.run("ask", "new question") == 1
+    warning, error = env.err().splitlines()
+    assert warning.startswith("Could not write the asks log: ") and error == "ainet: boom"
+
+
+def test_typed_ahead_input_is_discarded_before_the_prompt(monkeypatch, tmp_path):
+    termios = pytest.importorskip("termios")
+    out, flushed = io.StringIO(), []
+    monkeypatch.setattr(termios, "tcflush", lambda fd, queue: flushed.append((fd, queue, out.getvalue())))
+    with (tmp_path / "terminal").open("w") as file:
+        stdin = Stdin("y\n", True)
+        stdin.fileno = file.fileno
+        assert confirm("Post?", stdin, out) is True
+        assert flushed == [(file.fileno(), termios.TCIFLUSH, "")]
+
+
+def test_confirm_works_when_the_input_cannot_be_flushed(tmp_path):
+    with (tmp_path / "not-a-terminal").open("w") as file:  # the real tcflush refuses a plain file
+        stdin = Stdin("y\n", True)
+        stdin.fileno = file.fileno
+        assert confirm("Post?", stdin, io.StringIO()) is True
