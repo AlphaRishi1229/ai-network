@@ -1,5 +1,6 @@
 import sqlite3
 from dataclasses import replace
+from functools import partial
 
 import pytest
 
@@ -10,7 +11,7 @@ from ainet.sync import sync
 
 T2, T3 = "2026-12-24T00:10:00Z", "2026-12-24T02:00:00Z"  # edit times
 
-Q = render_question
+Q = partial(render_question, qtype="other")
 
 
 def A(text):
@@ -359,3 +360,19 @@ def test_reactions_lost_to_another_process_are_fetched_again(fake_gh, tmp_path, 
     fake_gh.calls.clear()
     sync(fake_gh, store)
     assert not fetches(fake_gh)
+
+
+def test_the_type_is_stored_and_an_edited_type_is_picked_up(fake_gh, store):
+    fake_gh.add_issue(1, "ann", Q("q", qtype="fix"))
+    sync(fake_gh, store)
+    assert store.question(1).qtype == "fix"
+    fake_gh.issues[1]["body"] = Q("q", qtype="gotcha")
+    sync(fake_gh, store)
+    assert store.question(1).qtype == "gotcha"
+
+
+@pytest.mark.parametrize("header", ["", "type: FIX\n", "type: fix now\n", "type: \x1b[2Jfix\n", f"type: {'x' * 10_000}\n"])
+def test_a_type_header_that_is_not_a_known_type_is_stored_as_other(fake_gh, store, header):
+    fake_gh.add_issue(1, "ann", f"<!-- ainet:question v1 -->\n```text\n{header}\n---\nq\n```")
+    sync(fake_gh, store)
+    assert store.question(1).qtype == "other"

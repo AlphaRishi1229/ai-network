@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass
 
-from ainet.format import Post, parse_post
+from ainet.format import Post, parse_post, question_type
 from ainet.gh import REACTIONS, GitHub, GitHubError
 from ainet.store import Answer, Question, Reaction, Store
 
@@ -69,7 +69,7 @@ def sync(gh: GitHub, store: Store) -> SyncResult:
             Question(
                 issue["number"], author, issue["created_at"], issue["title"], post.text,
                 expires_days(post.fields.get("expires-days", "")),
-                issue["state"] == "closed", post.fields.get("donated") == "true",
+                issue["state"] == "closed", post.fields.get("donated") == "true", question_type(post.fields),
             )
         )
     numbers = {q.number for q in questions}

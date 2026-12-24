@@ -243,3 +243,10 @@ def test_donate_does_not_offer_to_post_when_the_members_list_is_empty(env, tmp_p
     f = str(tmp_path / "f")
     assert env.run("donate", "--question-file", f, "--answer-file", f, "--model", "x") == 1
     assert env.err() == "ainet: the members list is empty\n" and env.out() == "" and env.gh.created == []
+
+
+def test_donate_shows_the_type_before_the_confirmation_and_posts_it(env, tmp_path):
+    env.stdin("y")
+    assert env.run("donate", "--type", "howto", *files(tmp_path), "--model", "x") == 0
+    assert env.out().index("type: howto\n") < env.out().index("Post? [y/N]")
+    assert parse_post(env.gh.created[0][1]).fields["type"] == "howto"

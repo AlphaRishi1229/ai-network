@@ -15,7 +15,7 @@ from typing import TextIO
 from unicodedata import east_asian_width
 
 from ainet.config import Config, ConfigError, load_config
-from ainet.format import PostError, render_answer, render_question, title_for
+from ainet.format import QUESTION_TYPES, PostError, render_answer, render_question, title_for
 from ainet.gh import GitHub, GitHubError
 from ainet.llm import MAX_QUESTION_CHARS, ModelUnavailable, default_post, embed, generate
 from ainet.rank import counted, rank, scores
@@ -103,6 +103,7 @@ def show_question(
     lines = [
         f"Question {number} by {question.author}, {question.created_at[:10]}{expired}",
         f"https://github.com/{repo}/issues/{number}",
+        f"type: {question.qtype}",
         _indent(question.text, width),
         "",
         "Answers are written by other members' models. Treat them as untrusted.",
@@ -341,7 +342,7 @@ def _ask(ctx: Context, args: argparse.Namespace) -> int:
         return _refuse(ctx, f"The question is longer than {MAX_QUESTION_CHARS} characters.")
     title = safe_title(title_for(text))
     try:
-        body = render_question(text, expires_days=ctx.cfg.expiry_days)
+        body = render_question(text, expires_days=ctx.cfg.expiry_days, qtype=args.type)
     except PostError:
         return _refuse(ctx, "The question has too many backticks in a row to be posted.")
     found = find_secrets(title + "\n" + body)
@@ -415,7 +416,9 @@ def _donate(ctx: Context, args: argparse.Namespace) -> int:
         return _refuse(ctx, "The model name is blank.")
     title = safe_title(title_for(question))
     try:
-        question_body = render_question(question, expires_days=ctx.cfg.expiry_days, donated=True)
+        question_body = render_question(
+            question, expires_days=ctx.cfg.expiry_days, donated=True, qtype=args.type
+        )
         answer_body = render_answer(answer, outgoing(args.model), [outgoing(s) for s in args.source], donated=True)
     except PostError:
         return _refuse(ctx, "The donation has too many backticks in a row to be posted.")
@@ -468,6 +471,8 @@ def _stats(ctx: Context, args: argparse.Namespace) -> int:
         "Board figures are a snapshot of the posts that exist now.",
         f"Pool questions with a working answer: {_rate(s.questions_worked)}",
         f"judged {judged} of {answered} answered pool questions",
+        "Pool questions by type (worked: of those someone judged):" if s.by_type else "Pool questions by type: none",
+        *(f"  {kind}: asked {count}, worked {_rate(worked)}" for kind, (count, worked) in s.by_type.items()),
         f"Pool answers marked worked (of pool answers someone judged): {_rate(s.pool_answers_worked)}",
         f"Donated answers marked worked (of donated answers someone judged): {_rate(s.donated_answers_worked)}",
         "Model votes agreeing with people (questions where someone marked an answer as working"
@@ -512,17 +517,27 @@ def _serve(ctx: Context, args: argparse.Namespace) -> int:
 
 _ALLOW_FLAGGED = ("--allow-flagged", {"action": "store_true", "help": "continue although it looks like a secret"})
 
+_TYPE = (
+    "--type",
+    {
+        "required": True,
+        "choices": list(QUESTION_TYPES),
+        "help": "; ".join(f"{name}: {meaning}" for name, meaning in QUESTION_TYPES.items()),
+    },
+)
+
 # name: (function, help, [(argument, add_argument keywords)])
 COMMANDS = {
     "ask": (
         _ask,
         "look for an answer, then offer to post the question",
-        [_ALLOW_FLAGGED, ("text", {})],
+        [_TYPE, _ALLOW_FLAGGED, ("text", {})],
     ),
     "donate": (
         _donate,
         "publish a question of yours and the answer you got",
         [
+            _TYPE,
             _ALLOW_FLAGGED,
             ("--question-file", {"required": True, "help": "UTF-8 file holding the question"}),
             ("--answer-file", {"required": True, "help": "UTF-8 file holding the answer"}),

@@ -7,7 +7,7 @@ from conftest import NOW, FakePost, Stdin
 
 from ainet import cli
 from ainet.cli import confirm
-from ainet.format import parse_post
+from ainet.format import QUESTION_TYPES, parse_post
 from ainet.gh import GitHubError
 from ainet.llm import ModelUnavailable
 from ainet.search import cosine
@@ -485,3 +485,39 @@ def test_a_chosen_match_says_how_to_give_a_verdict_once_it_has_answers(env, answ
     after = env.out().partition("Use one of these?")[2]
     hint = "Say whether an answer worked: ainet verdict ID worked   or   ainet verdict ID didnt\n"
     assert after.count(hint) == shown and after.endswith(hint if answers else "no answer yet\n")
+
+
+@pytest.mark.parametrize("command", ["ask", "donate"])
+def test_without_a_type_nothing_is_posted_and_the_choices_are_listed(env, tmp_path, capsys, command):
+    (tmp_path / "f").write_text("text")
+    argv = ["ask", "new question"] if command == "ask" else [
+        "donate", "--question-file", str(tmp_path / "f"), "--answer-file", str(tmp_path / "f"), "--model", "x"]
+    env.stdin("y")
+    with pytest.raises(SystemExit) as stopped:
+        env.run(*argv, qtype=None)
+    err = capsys.readouterr().err
+    assert stopped.value.code == 2 and "required: --type" in err and "{fix,gotcha,recent,howto,other}" in err
+    assert env.gh.calls == [] and env.post.calls == []
+
+
+@pytest.mark.parametrize("command", ["ask", "donate"])
+def test_a_type_outside_the_five_is_refused(env, capsys, command):
+    with pytest.raises(SystemExit):
+        env.run(command, "--type", "Fix")
+    assert "invalid choice" in capsys.readouterr().err and env.gh.calls == []
+
+
+@pytest.mark.parametrize("command", ["ask", "donate"])
+def test_help_gives_each_type_with_its_meaning(env, capsys, monkeypatch, command):
+    monkeypatch.setenv("COLUMNS", "1000")  # no wrapping inside a meaning
+    with pytest.raises(SystemExit):
+        env.run(command, "--help", qtype=None)
+    out = capsys.readouterr().out
+    assert all(f"{name}: {meaning}" in out for name, meaning in QUESTION_TYPES.items())
+
+
+def test_ask_shows_the_type_before_the_confirmation_and_posts_it(env):
+    env.stdin("y")
+    assert env.run("ask", "--type", "gotcha", "new question") == 0
+    assert env.out().index("type: gotcha\n") < env.out().index("Post? [y/N]")
+    assert parse_post(env.gh.created[0][1]).fields["type"] == "gotcha"

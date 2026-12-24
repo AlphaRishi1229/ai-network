@@ -3,7 +3,8 @@ import time
 import pytest
 
 from ainet.format import (
-    MARKER_A, MARKER_Q, MAX_BACKTICK_RUN, PostError, fence_for, parse_post, render_answer, render_question, title_for,
+    MARKER_A, MARKER_Q, MAX_BACKTICK_RUN, QUESTION_TYPES, PostError, fence_for, parse_post, question_type,
+    render_answer, render_question, title_for,
 )
 
 
@@ -12,7 +13,7 @@ def fenced(content, marker=MARKER_Q, fence="```"):
 
 
 def test_question_round_trip():
-    p = parse_post(render_question("What is 2+2?", expires_days=30))
+    p = parse_post(render_question("What is 2+2?", qtype="other", expires_days=30))
     assert (p.kind, p.text, p.fields["expires-days"]) == ("question", "What is 2+2?", "30")
 
 
@@ -25,7 +26,7 @@ def test_answer_round_trip_with_separator_in_text():
 
 @pytest.mark.parametrize("text", [f"{MARKER_A}\nmodel: x\n---\n{MARKER_Q}", "---", "", "ends with newline\n"])
 def test_text_survives_round_trip(text):
-    assert parse_post(render_question(text)).text == text
+    assert parse_post(render_question(text, qtype="other")).text == text
     assert parse_post(render_answer(text, model="m", sources=[], donated=False)).text == text
 
 
@@ -36,12 +37,12 @@ def test_header_values_cannot_inject_lines():
 
 
 def test_crlf_body_from_the_web_editor_parses():
-    p = parse_post(render_question("a\nb").replace("\n", "\r\n"))
+    p = parse_post(render_question("a\nb", qtype="other").replace("\n", "\r\n"))
     assert (p.kind, p.text) == ("question", "a\nb")
 
 
 def test_blank_line_before_separator_so_github_shows_no_heading():
-    for body in (render_question("q"), render_answer("a", model="m", sources=[], donated=False)):
+    for body in (render_question("q", qtype="other"), render_answer("a", model="m", sources=[], donated=False)):
         assert "\n\n---\n" in body and "\n\n\n" not in body
 
 
@@ -81,8 +82,8 @@ def test_title_is_first_80_characters_of_first_line():
 
 
 def test_donated_header_only_when_donated():
-    assert parse_post(render_question("q", donated=True)).fields["donated"] == "true"
-    assert "donated" not in parse_post(render_question("q")).fields
+    assert parse_post(render_question("q", qtype="other", donated=True)).fields["donated"] == "true"
+    assert "donated" not in parse_post(render_question("q", qtype="other")).fields
 
 
 @pytest.mark.parametrize("content,n", [("plain", 3), ("a `b` c", 3), ("```py\nx\n```", 4), ("x ````` y", 6), ("", 3)])
@@ -98,7 +99,7 @@ CARRIAGE_RETURNS = ["a\r", "a\r\r", "a\r\n", "\r\n\r\n", "a\r\r\nb", "a\rb", "a\
 
 @pytest.mark.parametrize("text", TRICKY + CARRIAGE_RETURNS)
 def test_any_text_round_trips_inside_one_fence(text):
-    for body in (render_answer(text, "m", ["https://github.com/o/r"], False), render_question(text)):
+    for body in (render_answer(text, "m", ["https://github.com/o/r"], False), render_question(text, qtype="other")):
         lines = body.split("\n")
         fence = lines[1].removesuffix("text")
         assert set(fence) == {"`"} and len(fence) >= 3 and body.rstrip("\n").split("\n")[-1] == fence
@@ -107,7 +108,7 @@ def test_any_text_round_trips_inside_one_fence(text):
 
 
 def test_exact_layout():
-    assert render_question("q") == "<!-- ainet:question v1 -->\n```text\nexpires-days: 90\n\n---\nq\n```"
+    assert render_question("q", qtype="other") == "<!-- ainet:question v1 -->\n```text\ntype: other\nexpires-days: 90\n\n---\nq\n```"
     assert render_answer("a\r\nb\n", "m", [], False) == (
         "<!-- ainet:answer v1 -->\n```text\nmodel: m\nsources: none\ndonated: false\n\n---\na\nb\n\n```"
     )
@@ -147,7 +148,7 @@ def test_anything_else_is_not_a_post(body):
 
 def test_fence_without_text_and_trailing_newlines_are_accepted():
     assert parse_post(MARKER_Q + "\n```\n---\nq\n```\n\n").text == "q"
-    assert parse_post(render_question("q").replace("\n", "\r\n") + "\r\n").text == "q"
+    assert parse_post(render_question("q", qtype="other").replace("\n", "\r\n") + "\r\n").text == "q"
 
 
 HUGE = "`" * 1_000_000
@@ -184,8 +185,8 @@ def test_a_run_of_32_backticks_is_the_longest_posted():
 
 
 @pytest.mark.parametrize("render", [
-    lambda run: render_question(run),
-    lambda run: render_question(f"a {run} b"),
+    lambda run: render_question(run, qtype="other"),
+    lambda run: render_question(f"a {run} b", qtype="other"),
     lambda run: render_answer(run, "m", [], False),
     lambda run: render_answer("a", run, [], False),
     lambda run: render_answer("a", "m", [run], False),
@@ -198,3 +199,39 @@ def test_a_longer_backtick_run_is_refused(render):
 def test_a_hand_written_fence_longer_than_33_is_not_a_post():
     assert parse_post(fenced("---\nq", fence="`" * 33)).text == "q"
     assert parse_post(fenced("---\nq", fence="`" * 34)) is None
+
+
+def test_the_question_types_in_their_order_with_their_meanings():
+    assert list(QUESTION_TYPES.items()) == [
+        ("fix", "an error or failure, and how to fix it"),
+        ("gotcha", "surprising behaviour tied to a specific tool or version"),
+        ("recent", "a recent release or change the models may not know about"),
+        ("howto", "how to do a specific task that takes trial and error"),
+        ("other", "anything else"),
+    ]
+
+
+@pytest.mark.parametrize("qtype", ["fix", "gotcha", "recent", "howto", "other"])
+def test_the_type_is_the_first_header_line_and_round_trips(qtype):
+    body = render_question("q", qtype=qtype)
+    assert body.split("\n")[2:4] == [f"type: {qtype}", "expires-days: 90"]
+    assert question_type(parse_post(body).fields) == qtype
+
+
+@pytest.mark.parametrize("qtype", ["bug", "Fix", " fix", "", "fix\nexpires-days: 1"])
+def test_an_unknown_type_is_not_rendered(qtype):
+    with pytest.raises(PostError):
+        render_question("q", qtype=qtype)
+
+
+def test_a_question_cannot_be_rendered_without_a_type():
+    with pytest.raises(TypeError):
+        render_question("q")
+
+
+@pytest.mark.parametrize("fields", [
+    {}, {"type": ""}, {"type": "bug"}, {"type": "FIX"}, {"type": " fix "}, {"type": "fix it"},
+    {"type": "fix\x1b[2J"}, {"type": "x" * 100_000}, {"Type": "fix"},
+])
+def test_anything_but_a_known_type_reads_as_other(fields):
+    assert question_type(fields) == "other"

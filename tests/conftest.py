@@ -34,9 +34,9 @@ def store():
 
 def add_q(
     store, number, author="ann", text="q", created_at="2026-12-20T00:00:00Z",
-    expires_days=90, closed=False, donated=False,
+    expires_days=90, closed=False, donated=False, qtype="other",
 ) -> Question:
-    q = Question(number, author, created_at, "Q: " + text, text, expires_days, closed, donated)
+    q = Question(number, author, created_at, "Q: " + text, text, expires_days, closed, donated, qtype)
     store.upsert_question(q)
     return q
 
@@ -301,7 +301,10 @@ class Env:
         self._stdin = Stdin("".join(line + "\n" for line in lines), tty)
         return self._stdin
 
-    def run(self, *argv, stdout_tty=True):
+    def run(self, *argv, stdout_tty=True, qtype="other"):
+        """`ask` and `donate` get `--type qtype` unless the test names one; `qtype=None` adds nothing."""
+        if qtype and argv[0] in ("ask", "donate") and "--type" not in argv:
+            argv = (argv[0], "--type", qtype, *argv[1:])
         self._out, self._err = Stdin("", stdout_tty), io.StringIO()
         return main(
             list(argv), gh=self.gh, store=self.store, cfg=self.cfg, post=self.post,
@@ -320,10 +323,10 @@ class Env:
 
     def question(
         self, number, author="ann", text=None, answers=0, answer_authors=None, answer_texts=None,
-        age_hours=1, donated=False, state="open",
+        age_hours=1, donated=False, state="open", qtype="other",
     ):
         text = f"question {number}" if text is None else text
-        body = render_question(text, donated=donated)
+        body = render_question(text, donated=donated, qtype=qtype)
         self.gh.add_issue(number, author, body, created_at=_ago(hours=age_hours), state=state)
         if answer_authors is None:
             answer_authors = ["bob", "cat", "dan"][:answers]

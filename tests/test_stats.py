@@ -206,6 +206,8 @@ def test_stats_syncs_first_and_prints_every_figure(env):
         "Board figures are a snapshot of the posts that exist now.\n"
         "Pool questions with a working answer: 1/1\n"
         "judged 1 of 1 answered pool questions\n"
+        "Pool questions by type (worked: of those someone judged):\n"
+        "  other: asked 2, worked 1/1\n"
         "Pool answers marked worked (of pool answers someone judged): 1/1\n"
         "Donated answers marked worked (of donated answers someone judged): 1/1\n"
         "Model votes agreeing with people (questions where someone marked an answer as working"
@@ -271,3 +273,40 @@ def test_stats_ends_with_where_the_log_is_even_with_no_credit(env):
     assert env.run("stats") == 0
     assert env.out().endswith(f"Credit: none\nAsks log: {env.cfg.asks_log}\n")
     assert "answered or not: n/a (this machine only)\n" in env.out()
+
+
+def test_the_breakdown_by_type_follows_the_overall_figure(store, tmp_path):
+    add_q(store, 1, qtype="howto")
+    add_a(store, 101, 1, reactions=[("ann", "+1")])
+    add_q(store, 2, qtype="fix")
+    add_a(store, 201, 2, reactions=[("ann", "-1")])
+    add_q(store, 3, qtype="fix")
+    add_a(store, 301, 3, reactions=[("ann", "+1")])
+    add_q(store, 4, qtype="fix", closed=True, expires_days=1)  # closed and expired count, as in every other figure
+    add_a(store, 401, 4)  # nobody judged it
+    add_q(store, 5, qtype="fix")  # nobody answered it
+    add_q(store, 6, qtype="gotcha")
+    add_a(store, 601, 6, reactions=[("stranger", "+1")])  # a non-member's verdict is none
+    add_q(store, 7, qtype="recent", donated=True)  # not a pool question
+    add_a(store, 701, 7, author="ann", donated=True, reactions=[("bob", "+1")])
+    s = stats(store, tmp_path)
+    assert list(s.by_type.items()) == [("fix", (4, (1, 2))), ("gotcha", (1, (0, 0))), ("howto", (1, (1, 1)))]
+    assert s.questions_worked == (2, 3)
+    assert tuple(map(sum, zip(*(worked for _, worked in s.by_type.values())))) == s.questions_worked
+
+
+def test_stats_prints_the_types_in_their_order(env):
+    env.question(1, qtype="other")
+    env.question(2, qtype="fix", answers=1)
+    env.gh.add_reaction(201, "ann", "+1")
+    assert env.run("stats") == 0
+    assert (
+        "Pool questions by type (worked: of those someone judged):\n"
+        "  fix: asked 1, worked 1/1\n"
+        "  other: asked 1, worked n/a\n"
+        "Pool answers marked worked"
+    ) in env.out()
+
+
+def test_stats_with_no_pool_questions_says_so(env):
+    assert env.run("stats") == 0 and "Pool questions by type: none\n" in env.out()
