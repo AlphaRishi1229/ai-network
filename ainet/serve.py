@@ -17,6 +17,7 @@ from ainet.sync import expires_days, sync
 from ainet.textsafe import clean_for_terminal, outgoing
 
 COOLDOWN_HOURS = 6
+MAX_VOTES_PER_CYCLE = 5  # vote generations; the daily cap on askers covers answers only
 
 
 @dataclass
@@ -164,7 +165,8 @@ def _votable(
 
 def _vote(gh: GitHub, store: Store, cfg: Config, post, viewer: str, now: str, state: ServeState) -> list[Action]:
     actions = []
-    for q, answers in _votable(store, cfg, viewer, now, state):
+    # One generation each. Without a limit, a long list would keep the cycle from syncing and answering for hours.
+    for q, answers in _votable(store, cfg, viewer, now, state)[:MAX_VOTES_PER_CYCLE]:
         prompt = build_vote_prompt(q.text, [a.text for a in answers])
         try:
             reply = generate(prompt, cfg, post)
@@ -180,14 +182,20 @@ def _vote(gh: GitHub, store: Store, cfg: Config, post, viewer: str, now: str, st
             _cool(state.vote_retry_after, q.number, now)
             actions.append(Action("error", q.number, "unreadable vote"))
             continue
-        chosen = answers[choice - 1].comment_id
+        chosen = answers[choice - 1]
         try:
-            gh.react(chosen, "rocket")
+            # The vote would count for whatever the answer says now, so it must still be what the model read.
+            listed = {c["id"]: c["updated_at"] for c in gh.list_comments(q.number)}
+            if listed.get(chosen.comment_id) != chosen.updated_at:
+                _cool(state.vote_retry_after, q.number, now)
+                actions.append(Action("skipped", q.number, "the answer changed"))
+                continue
+            gh.react(chosen.comment_id, "rocket")
         except GitHubError as e:
             _cool(state.vote_retry_after, q.number, now)
             actions.append(_github_error(q.number, e))
             break
-        actions.append(Action("voted", q.number, f"answer {chosen}"))
+        actions.append(Action("voted", q.number, f"answer {chosen.comment_id}"))
     return actions
 
 
