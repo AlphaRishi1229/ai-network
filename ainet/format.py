@@ -21,8 +21,11 @@ def _render(marker: str, fields: dict[str, str], text: str) -> str:
     return "\n".join([marker, *header, "", "---", text])
 
 
-def render_question(text: str, expires_days: int = 90) -> str:
-    return _render(MARKER_Q, {"expires-days": str(expires_days)}, text)
+def render_question(text: str, expires_days: int = 90, donated: bool = False) -> str:
+    fields = {"expires-days": str(expires_days)}
+    if donated:
+        fields["donated"] = "true"
+    return _render(MARKER_Q, fields, text)
 
 
 def render_answer(text: str, model: str, sources: list[str], donated: bool) -> str:

@@ -70,3 +70,8 @@ def test_title_is_first_80_characters_of_first_line():
     assert title_for("x" * 100 + "\nsecond") == "Q: " + "x" * 80
     assert title_for("short\r\nsecond") == "Q: short"
     assert title_for("") == "Q: "
+
+
+def test_donated_header_only_when_donated():
+    assert parse_post(render_question("q", donated=True)).fields["donated"] == "true"
+    assert "donated" not in parse_post(render_question("q")).fields
