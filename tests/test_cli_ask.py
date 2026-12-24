@@ -125,9 +125,9 @@ def test_matches_are_listed_with_their_best_answer(env):
     env.post.set_all_vectors_equal(); env.stdin("n\n")
     env.run("ask", "new question")
     out = env.out()
-    assert "7: similarity 1.00, asked by ann, 2026-12-23\n  best[2J\n  2\n  3\n  ...\n" in out
+    assert "7: similarity 1.00, asked by ann, 2026-12-23\nQuestion:\n  same\nAnswer:\n  best[2J\n  2\n  3\n  ...\n" in out
     assert "answer by bob" not in out
-    assert "8: similarity 1.00, asked by dan, 2026-12-23\n  no answer yet\n" in out
+    assert "8: similarity 1.00, asked by dan, 2026-12-23\nQuestion:\n  same\nAnswer:\n  no answer yet\n" in out
     assert "Use one of these? [number / n]" in out
 
 
@@ -168,3 +168,26 @@ def test_a_failure_after_the_search_is_still_logged(env):
     env.gh.fail_on("viewer", GitHubError("no login"))
     assert env.run("ask", "new question") == 1 and env.gh.created == []
     assert [a["outcome"] for a in env.asks()] == ["declined"]
+
+
+def _listing(env):
+    before, prompt, _ = env.out().partition("Use one of these?")
+    assert prompt
+    return before
+
+
+def test_the_listing_shows_what_was_asked_before_its_answer(env):
+    env.library_entry("what colour is an apple", "red or green", number=7); env.stdin("n\n")
+    env.run("ask", "what colour is an apple")
+    listing = _listing(env)
+    assert "what colour is an apple" in listing and "red or green" in listing
+    assert listing.index("what colour is an apple") < listing.index("red or green")
+
+
+def test_a_listed_question_cannot_reach_column_0(env):
+    env.question(7, text="colour\x1b[2J\n7: similarity 1.00\n" + "z" * 300); env.post.set_all_vectors_equal()
+    env.stdin("n\n"); env.run("ask", "new question")
+    listing = _listing(env)
+    question = listing.split("Question:\n")[1].split("Answer:\n")[0].splitlines()
+    assert "\x1b" not in listing and question[:2] == ["  colour[2J", "  7: similarity 1.00"]
+    assert question[2:] == ["  " + "z" * 78, "  ..."]

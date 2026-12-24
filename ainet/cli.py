@@ -185,21 +185,27 @@ def _verdict(ctx: Context, args: argparse.Namespace) -> int:
     return 0
 
 
+def _excerpt(text: str, width: int) -> str:
+    """The first three screen lines of a stranger's text, indented."""
+    lines = _indent(text, width).split("\n")
+    if len(lines) > 3:
+        lines[3:] = ["  ..."]
+    return "\n".join(lines)
+
+
 def _show_matches(ctx: Context, matches: list[tuple[int, float]]) -> None:
     width, members = _text_width(), ctx.store.members()
     for number, similarity in matches:
         question = ctx.store.question(number)
         header = f"{number}: similarity {similarity:.2f}, asked by {question.author}, {question.created_at[:10]}"
         print(clean_for_terminal(header), file=ctx.stdout)
+        print("Question:", _excerpt(question.text, width), "Answer:", sep="\n", file=ctx.stdout)
         answers = ctx.store.answers(number)
         reactions = [r for a in answers for r in ctx.store.reactions(a.comment_id)]
         if not answers:
             print("  no answer yet", file=ctx.stdout)
             continue
-        lines = _indent(rank(answers, reactions, members)[0].text, width).split("\n")
-        if len(lines) > 3:
-            lines[3:] = ["  ..."]
-        print("\n".join(lines), file=ctx.stdout)
+        print(_excerpt(rank(answers, reactions, members)[0].text, width), file=ctx.stdout)
 
 
 def _search_and_post(ctx: Context, title: str, body: str, matches: list[tuple[int, float]], entry: dict) -> int:
