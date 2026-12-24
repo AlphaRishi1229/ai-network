@@ -13,7 +13,7 @@ from typing import TextIO
 from unicodedata import east_asian_width
 
 from ainet.config import Config, ConfigError, load_config
-from ainet.format import PostError, render_question, title_for
+from ainet.format import PostError, render_answer, render_question, title_for
 from ainet.gh import GitHub, GitHubError
 from ainet.llm import MAX_QUESTION_CHARS, ModelUnavailable, default_post, embed
 from ainet.rank import counted, rank, scores
@@ -22,6 +22,8 @@ from ainet.secrets import find_secrets
 from ainet.store import Store
 from ainet.sync import sync
 from ainet.textsafe import clean_for_terminal, outgoing, safe_title
+
+MAX_DONATED_ANSWER_CHARS = 20_000
 
 
 @dataclass
@@ -139,6 +141,32 @@ def _refuse(ctx: Context, message: str) -> int:
     return 1
 
 
+def _refuse_secret(ctx: Context, found: list[str]) -> int:
+    return _refuse(
+        ctx,
+        f"This looks like it holds a secret ({', '.join(found)}). Check the text, then add --allow-flagged to continue.",
+    )
+
+
+def _one_line(error: Exception) -> str:
+    """An error as one printable line; `gh` error text can quote GitHub."""
+    return clean_for_terminal(" ".join(str(error).split()))
+
+
+def _ask_to_post(
+    ctx: Context, login: str, members: set[str], title: str, bodies: list[str], not_member: str
+) -> int | None:
+    """Show the preview and ask. None means post; otherwise the exit code."""
+    show_preview(ctx.cfg.repo, login, title, bodies, ctx.stdout)
+    if login not in members:
+        print(not_member, file=ctx.stdout)
+    if confirm("Post? [y/N]", ctx.stdin, ctx.stdout):
+        return None
+    if _is_terminal(ctx.stdin) and _is_terminal(ctx.stdout):
+        return 0
+    return _refuse(ctx, "Refusing to post: confirmation needs a terminal.")
+
+
 def _sync(ctx: Context, args: argparse.Namespace) -> int:
     done = sync(ctx.gh, ctx.store, ctx.now)
     questions, answers = done.removed
@@ -237,14 +265,12 @@ def _search_and_post(ctx: Context, title: str, body: str, matches: list[tuple[in
                 entry.update(outcome="matched", question=number, answered=bool(ctx.store.answers(number)))
                 show_question(ctx.store, number, ctx.now, ctx.stdout)
                 return 0
-    login = ctx.gh.viewer()
-    show_preview(ctx.cfg.repo, login, title, [body], ctx.stdout)
-    if login not in ctx.store.members():
-        print("You are not on the members list, so volunteers will not answer this.", file=ctx.stdout)
-    if not confirm("Post? [y/N]", ctx.stdin, ctx.stdout):
-        if not (_is_terminal(ctx.stdin) and _is_terminal(ctx.stdout)):
-            return _refuse(ctx, "Refusing to post: confirmation needs a terminal.")
-        return 0
+    status = _ask_to_post(
+        ctx, ctx.gh.viewer(), ctx.store.members(), title, [body],
+        "You are not on the members list, so volunteers will not answer this.",
+    )
+    if status is not None:
+        return status
     entry["outcome"] = "failed"  # stands unless the call returns
     number = ctx.gh.create_question(title, body)
     entry.update(outcome="posted", question=number)
@@ -265,11 +291,7 @@ def _ask(ctx: Context, args: argparse.Namespace) -> int:
         return _refuse(ctx, "The question has too many backticks in a row to be posted.")
     found = find_secrets(title + "\n" + body)
     if found and not args.allow_flagged:
-        return _refuse(
-            ctx,
-            f"This looks like it holds a secret ({', '.join(found)})."
-            " Check the text, then add --allow-flagged to continue.",
-        )
+        return _refuse_secret(ctx, found)
 
     sync(ctx.gh, ctx.store, ctx.now)
     index_missing(ctx.store, ctx.cfg, ctx.post)
@@ -292,12 +314,67 @@ def _ask(ctx: Context, args: argparse.Namespace) -> int:
             print(clean_for_terminal(f"Could not write the asks log: {e}"), file=ctx.stderr)
 
 
+def _donate(ctx: Context, args: argparse.Namespace) -> int:
+    texts = []
+    for name, path in (("question", args.question_file), ("answer", args.answer_file)):
+        try:
+            text = Path(path).read_text(encoding="utf-8-sig")  # an editor's byte order mark is not part of the text
+        except (OSError, UnicodeDecodeError) as e:
+            return _refuse(ctx, f"Could not read the {name} file: {_one_line(e)}")
+        texts.append(outgoing(text.strip()))
+    question, answer = texts
+    if not question.strip():
+        return _refuse(ctx, "The question is blank.")
+    if len(question) > MAX_QUESTION_CHARS:
+        return _refuse(ctx, f"The question is longer than {MAX_QUESTION_CHARS} characters.")
+    if not answer.strip():
+        return _refuse(ctx, "The answer is blank.")
+    if len(answer) > MAX_DONATED_ANSWER_CHARS:
+        return _refuse(ctx, f"The answer is longer than {MAX_DONATED_ANSWER_CHARS} characters.")
+    title = safe_title(title_for(question))
+    try:
+        question_body = render_question(question, expires_days=ctx.cfg.expiry_days, donated=True)
+        answer_body = render_answer(answer, outgoing(args.model), [outgoing(s) for s in args.source], donated=True)
+    except PostError:
+        return _refuse(ctx, "The donation has too many backticks in a row to be posted.")
+    found = find_secrets("\n".join([title, question_body, answer_body]))
+    if found and not args.allow_flagged:
+        return _refuse_secret(ctx, found)
+
+    status = _ask_to_post(
+        ctx, ctx.gh.viewer(), ctx.gh.get_members(), title, [question_body, answer_body],
+        "You are not on the members list, so this donation will not be counted.",
+    )
+    if status is not None:
+        return status
+    number = ctx.gh.create_question(title, question_body)
+    try:
+        ctx.gh.create_comment(number, answer_body)
+    except GitHubError as e:
+        return _refuse(ctx, f"The question was posted as #{number} but the answer was not: {_one_line(e)}")
+    print(f"Posted question {number}.", file=ctx.stdout)
+    return 0
+
+
+_ALLOW_FLAGGED = ("--allow-flagged", {"action": "store_true", "help": "continue although it looks like a secret"})
+
 # name: (function, help, [(argument, add_argument keywords)])
 COMMANDS = {
     "ask": (
         _ask,
         "look for an answer, then offer to post the question",
-        [("--allow-flagged", {"action": "store_true", "help": "continue although it looks like a secret"}), ("text", {})],
+        [_ALLOW_FLAGGED, ("text", {})],
+    ),
+    "donate": (
+        _donate,
+        "publish a question of yours and the answer you got",
+        [
+            _ALLOW_FLAGGED,
+            ("--question-file", {"required": True, "help": "UTF-8 file holding the question"}),
+            ("--answer-file", {"required": True, "help": "UTF-8 file holding the answer"}),
+            ("--model", {"required": True, "help": "the model that wrote the answer"}),
+            ("--source", {"action": "append", "default": [], "help": "a source for the answer; may be repeated"}),
+        ],
     ),
     "sync": (_sync, "refresh your copy of the board", []),
     "check": (_check, "show a question and its answers", [("number", {"type": int})]),
@@ -342,6 +419,5 @@ def main(
         )
         return args.run(ctx, args)
     except (GitHubError, ModelUnavailable, ConfigError) as e:
-        # One line, and `gh` error text can quote GitHub.
-        print("ainet: " + clean_for_terminal(" ".join(str(e).split())), file=stderr)
+        print("ainet: " + _one_line(e), file=stderr)
         return 1
