@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from ainet.format import render_answer
 from ainet.stats import compute_stats
 from ainet.store import Reaction
 from conftest import NOW, add_a, add_q
@@ -39,7 +40,7 @@ def test_stats_figures(store, tmp_path):
     )
     s = compute_stats(store, log, MEMBERS, now=NOW)
     assert (s.your_hits, s.posted, s.declined, s.failed) == ((1, 4), 1, 1, 0)
-    assert (s.questions_worked, s.judged_of_answered, s.pool_answers_worked) == ((1, 1), (1, 2), (1, 2))
+    assert (s.questions_worked, s.judged_of_answered, s.pool_answers_worked) == ((1, 1), (1, 2), (1, 1))
     assert (s.donated_answers_worked, s.agreement, s.unanswered_pool) == ((1, 1), (1, 1), 1)
     assert (s.median_minutes, s.volunteers_7d, s.donors, s.credit) == (40, 2, 2, {"ann": 1})
 
@@ -79,6 +80,13 @@ def test_an_answer_on_a_donated_question_that_is_not_donated_counts_nowhere(stor
     assert (s.questions_worked, s.judged_of_answered, s.pool_answers_worked) == ((0, 0), (0, 0), (0, 0))
     assert (s.donated_answers_worked, s.agreement, s.unanswered_pool) == ((0, 0), (0, 0), 0)
     assert (s.median_minutes, s.volunteers_7d, s.donors, s.credit) == (None, 0, 0, {})
+
+
+def test_a_non_donated_answer_by_the_asker_on_their_own_donation_changes_no_figure(store, tmp_path):
+    add_q(store, 1, donated=True)  # asked by ann
+    before = stats(store, tmp_path)
+    add_a(store, 101, 1, author="ann", reactions=[("bob", "+1"), ("cat", "rocket")])
+    assert stats(store, tmp_path) == before
 
 
 def test_verdicts_against_an_answer_and_the_models_favourite(store, tmp_path):
@@ -135,6 +143,21 @@ def test_median_uses_the_first_pool_answer_to_each_question(store, tmp_path):
     assert stats(store, tmp_path).median_minutes == 20.5  # of 10, 11, 30, 90
 
 
+def test_an_answer_dated_before_its_question_took_no_time(store, tmp_path):
+    add_q(store, 1)
+    add_a(store, 101, 1, created_at="2026-12-19T23:50:00Z")
+    add_q(store, 2)
+    add_a(store, 201, 2, created_at="2026-12-20T00:10:00Z")
+    assert stats(store, tmp_path).median_minutes == 5  # of 0 and 10
+
+
+@pytest.mark.parametrize("answered_at, shown", [("23:02:30", "3"), ("23:01:30", "2"), ("22:59:00", "0")])
+def test_the_median_prints_rounded_half_up_and_never_negative(env, answered_at, shown):
+    env.question(1)  # posted 2026-12-23T23:00:00Z
+    env.gh.add_comment(1, 101, "bob", render_answer("a", "m", [], False), created_at=f"2026-12-23T{answered_at}Z")
+    assert env.run("stats") == 0 and f"Median minutes to first answer: {shown}\n" in env.out()
+
+
 def test_reactions_of_an_answer_no_longer_stored_are_ignored(store, tmp_path):
     add_q(store, 1)
     store.db.execute("INSERT INTO reactions VALUES (?,?,?,?)", (999, "ann", "+1", NOW))
@@ -176,22 +199,23 @@ def test_stats_syncs_first_and_prints_every_figure(env):
     env.cfg.asks_log.write_text(json.dumps(entry("matched", True)) + "\n" + json.dumps(entry("posted")) + "\n")
     assert env.run("stats") == 0
     assert env.out() == (
-        "Your searches that ended on an existing answer: 1/2 (this machine only)\n"
+        "Your searches where you chose an existing answer: 1/2 (this machine only)\n"
         "posted 1, declined 0, failed 0\n"
         "Board figures are a snapshot of the posts that exist now.\n"
         "Pool questions with a working answer: 1/1\n"
         "judged 1 of 1 answered pool questions\n"
-        "Pool answers marked worked: 1/2\n"
-        "Donated answers marked worked: 1/1\n"
-        "Votes agreeing with people: 1/1\n"
+        "Pool answers marked worked (of pool answers someone judged): 1/1\n"
+        "Donated answers marked worked (of donated answers someone judged): 1/1\n"
+        "Model votes agreeing with people (questions where someone marked an answer as working"
+        " and the models had one favourite): 1/1\n"
         "Median minutes to first answer: 1\n"
         "unanswered pool questions: 1\n"
         "Volunteers in the last 7 days: 2\n"
         "Donors: 1\n"
-        "Week starting 2026-12-17: pool questions posted 2, distinct askers 1\n"
-        "Week starting 2026-12-10: pool questions posted 0, distinct askers 0\n"
-        "Week starting 2026-12-03: pool questions posted 0, distinct askers 0\n"
-        "Week starting 2026-11-26: pool questions posted 0, distinct askers 0\n"
+        "7 days to 2026-12-24: pool questions posted 2, distinct askers 1\n"
+        "7 days to 2026-12-17: pool questions posted 0, distinct askers 0\n"
+        "7 days to 2026-12-10: pool questions posted 0, distinct askers 0\n"
+        "7 days to 2026-12-03: pool questions posted 0, distinct askers 0\n"
         "Credit:\n"
         "  dan: 1\n"
     )

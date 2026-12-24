@@ -7,7 +7,7 @@ import os
 import shutil
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import TextIO
 from unicodedata import east_asian_width
@@ -368,21 +368,23 @@ def _stats(ctx: Context, args: argparse.Namespace) -> int:
     sync(ctx.gh, ctx.store, ctx.now)
     s = compute_stats(ctx.store, ctx.cfg.asks_log, ctx.store.members(), ctx.now)
     judged, answered = s.judged_of_answered
-    median = "n/a" if s.median_minutes is None else f"{s.median_minutes:.0f}"
+    median = "n/a" if s.median_minutes is None else math.floor(s.median_minutes + 0.5)  # half up; never negative
+    weeks = [(date.fromisoformat(first) + timedelta(days=7), q, a) for first, q, a in s.weekly]
     lines = [
-        f"Your searches that ended on an existing answer: {_rate(s.your_hits)} (this machine only)",
+        f"Your searches where you chose an existing answer: {_rate(s.your_hits)} (this machine only)",
         f"posted {s.posted}, declined {s.declined}, failed {s.failed}",
         "Board figures are a snapshot of the posts that exist now.",
         f"Pool questions with a working answer: {_rate(s.questions_worked)}",
         f"judged {judged} of {answered} answered pool questions",
-        f"Pool answers marked worked: {_rate(s.pool_answers_worked)}",
-        f"Donated answers marked worked: {_rate(s.donated_answers_worked)}",
-        f"Votes agreeing with people: {_rate(s.agreement)}",
+        f"Pool answers marked worked (of pool answers someone judged): {_rate(s.pool_answers_worked)}",
+        f"Donated answers marked worked (of donated answers someone judged): {_rate(s.donated_answers_worked)}",
+        "Model votes agreeing with people (questions where someone marked an answer as working"
+        f" and the models had one favourite): {_rate(s.agreement)}",
         f"Median minutes to first answer: {median}",
         f"unanswered pool questions: {s.unanswered_pool}",
         f"Volunteers in the last 7 days: {s.volunteers_7d}",
         f"Donors: {s.donors}",
-        *(f"Week starting {day}: pool questions posted {q}, distinct askers {a}" for day, q, a in s.weekly),
+        *(f"7 days to {last}: pool questions posted {q}, distinct askers {a}" for last, q, a in weeks),
         "Credit:" if s.credit else "Credit: none",
         *(f"  {login}: {count}" for login, count in s.credit.items()),
     ]

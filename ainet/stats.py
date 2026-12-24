@@ -8,14 +8,14 @@ from pathlib import Path
 from statistics import median
 
 from ainet.rank import agreement, counted, question_worked, scores
-from ainet.store import Store
+from ainet.store import Answer, Reaction, Store
 
 _WEEK = timedelta(days=7)
 
 
 @dataclass
 class Stats:
-    """Rates are (n, d) pairs; d may be 0."""
+    """Rates are (n, d) pairs; d may be 0. An answer someone judged has a counted "+1" or "-1"."""
 
     your_hits: tuple[int, int]
     posted: int
@@ -23,8 +23,8 @@ class Stats:
     failed: int
     questions_worked: tuple[int, int]
     judged_of_answered: tuple[int, int]
-    pool_answers_worked: tuple[int, int]
-    donated_answers_worked: tuple[int, int]
+    pool_answers_worked: tuple[int, int]  # of the pool answers someone judged
+    donated_answers_worked: tuple[int, int]  # of the donated answers someone judged
     agreement: tuple[int, int]
     median_minutes: float | None
     unanswered_pool: int
@@ -54,6 +54,13 @@ def _log_entries(path: Path) -> list[dict]:
     return entries
 
 
+def _verdicts(answers: list[Answer], reactions: list[Reaction], members: set[str]) -> list[tuple[Answer, bool]]:
+    """(answer, whether it worked) for each of one question's answers that someone judged."""
+    kept = counted(answers, reactions, members)
+    judged = {r.comment_id for r in kept if r.content != "rocket"}
+    return [(a, scores(a, kept)[0] > 0) for a in answers if a.comment_id in judged]
+
+
 def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> Stats:
     at = datetime.fromisoformat(now)
 
@@ -69,8 +76,8 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
         reactions[question_of.get(r.comment_id)].append(r)
 
     worked, agreed, minutes = [], [], []
-    pool_answers_worked = pool_answers_judged = answered = unanswered = 0
-    donated_worked = donated_judged = 0
+    pool_verdicts, donated_verdicts = [], []  # whether each judged answer worked
+    answered = unanswered = 0
     volunteers, donors, credit = set(), set(), Counter()
     weeks = [[] for _ in range(4)]  # the askers of each week's pool questions
 
@@ -80,12 +87,10 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
         if q.donated:
             # A donated answer is one on its author's own donated question; any other marked donated counts nowhere.
             own = [a for a in here if a.donated and a.author == q.author]
-            kept = counted(own, got, members)
-            for a in own:
-                donors.add(a.author)
-                donated_judged += any(r.comment_id == a.comment_id and r.content != "rocket" for r in kept)
-                if scores(a, kept)[0] > 0:
-                    donated_worked += 1
+            donors.update(a.author for a in own)
+            for a, useful in _verdicts(own, got, members):
+                donated_verdicts.append(useful)
+                if useful:
                     credit[a.author] += 1
             continue
 
@@ -98,14 +103,11 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
             continue
         answered += 1
         first = min(datetime.fromisoformat(a.created_at) for a in pool)
-        minutes.append((first - datetime.fromisoformat(q.created_at)).total_seconds() / 60)
+        minutes.append(max((first - datetime.fromisoformat(q.created_at)).total_seconds() / 60, 0))
         volunteers.update(a.author for a in pool if age(a.created_at) < _WEEK)
         agreed.append(agreement(pool, got, members))
         worked.append(question_worked(pool, got, members))
-        if worked[-1] is not None:
-            kept = counted(pool, got, members)
-            pool_answers_judged += len(pool)
-            pool_answers_worked += sum(scores(a, kept)[0] > 0 for a in pool)
+        pool_verdicts += [useful for _, useful in _verdicts(pool, got, members)]
 
     log = _log_entries(asks_log)
     outcomes = Counter(entry["outcome"] for entry in log)
@@ -118,8 +120,8 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
         failed=outcomes["failed"],
         questions_worked=(sum(judged), len(judged)),
         judged_of_answered=(len(judged), answered),
-        pool_answers_worked=(pool_answers_worked, pool_answers_judged),
-        donated_answers_worked=(donated_worked, donated_judged),
+        pool_answers_worked=(sum(pool_verdicts), len(pool_verdicts)),
+        donated_answers_worked=(sum(donated_verdicts), len(donated_verdicts)),
         agreement=(sum(told), len(told)),
         median_minutes=median(minutes) if minutes else None,
         unanswered_pool=unanswered,
