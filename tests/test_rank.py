@@ -76,9 +76,9 @@ def test_human_score_subtracts_thumbs_down():
 
 
 def test_ties_go_to_the_earlier_answer():
-    later, earlier = ans(2, "bob", "2026-12-20T02:00:00Z"), ans(1, "ann", "2026-12-20T01:00:00Z")
+    later, earlier = ans(1, "bob", "2026-12-20T02:00:00Z"), ans(2, "ann", "2026-12-20T01:00:00Z")
     given = [later, earlier]
-    assert [x.comment_id for x in rank(given, [], MEMBERS)] == [1, 2]
+    assert [x.comment_id for x in rank(given, [], MEMBERS)] == [2, 1]
     assert given == [later, earlier]
 
 
@@ -98,6 +98,8 @@ def test_agreement_rules():
     assert agreement([a, b], [R(1, "cat", "rocket"), R(1, "eve", "-1")], MEMBERS) is None
     assert agreement([a, b], [R(1, "cat", "rocket"), R(1, "eve", "+1")], MEMBERS) is True
     assert agreement([a, b], [R(1, "cat", "rocket"), R(2, "eve", "+1")], MEMBERS) is False
+    assert agreement([a], [R(1, "cat", "+1")], MEMBERS) is None
+    assert agreement([a, b], [R(1, "cat", "rocket"), R(1, "ann", "+1")], MEMBERS) is None
 
 
 def test_agreement_takes_the_most_voted_answer_among_tied_human_scores():
