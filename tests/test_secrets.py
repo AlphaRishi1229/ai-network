@@ -42,6 +42,10 @@ from ainet.secrets import find_secrets
     ("https://bob:ghijk1@example.com", "url-credentials"),
     ("Authorization: Bearer abcDEF123456ghiJKL7890", "bearer-token"),
     ("postgres://admin:hunter2pass@db.internal/app", "url-credentials"),
+    ("hf_" + "a1"*15, "huggingface-token"),
+    *[(f"xox{letter}-" + "1a-"*4, "slack-token") for letter in "baprs"],
+    ("AIza" + "a1_-"*8 + "abc", "google-api-key"),
+    ("glpat-" + "a1_-"*5, "gitlab-token"),
 ])
 def test_patterns(text, name): assert name in find_secrets(text)
 
@@ -68,18 +72,21 @@ def test_patterns(text, name): assert name in find_secrets(text)
     "postgres://user:password@localhost:5432/db", "https://user:secret@example.com",
     "sk_live_" + "a"*15, "risk_live_" + "a"*20, "Bearer " + "1"*19, "https://bob:abcd1@example.com",
     "xeyJ" + "a"*10 + ".eyJ" + "a"*10, "eyJ" + "a"*9 + ".eyJ" + "a"*10,
+    "hf_" + "a"*29, "xoxb-" + "1"*9, "xoxz-" + "1"*20, "AIza" + "a"*34, "glpat-" + "a"*19,
 ])
 def test_ordinary_text_and_code_are_not_flagged(text): assert find_secrets(text) == []
 
 
 def test_names_come_once_each_in_a_fixed_order():
     text = "\n".join([
+        "glpat-" + "a"*20, "AIza" + "a"*35, "xoxb-" + "1"*10, "hf_" + "a"*30,
         "password = hunter2hunter2", "https://bob:ghijk1@example.com", "Bearer " + "a1"*10,
         "eyJ" + "a"*10 + ".eyJ" + "a"*10, "-----BEGIN EC PRIVATE KEY-----", "AKIA" + "A"*16,
         "ghp_" + "a"*36, "sk-" + "a"*30,
     ])
     assert find_secrets(text + "\n" + text) == [
-        "api-key", "github-token", "aws-access-key", "private-key",
+        "api-key", "github-token", "huggingface-token", "slack-token", "google-api-key", "gitlab-token",
+        "aws-access-key", "private-key",
         "jwt", "bearer-token", "url-credentials", "assignment"]
 
 
@@ -89,9 +96,12 @@ def test_names_come_once_each_in_a_fixed_order():
     "token"*40_000, "token="*33_000 + ".", "token" + " "*200_000, "-----BEGIN " + "A"*200_000,
     "eyJ"*70_000, ".eyJ"*50_000, "eyJ" + "a"*200_000, "Bearer " * 30_000, "Bearer" + " "*200_000,
     "://"*70_000, "://a:" + "a"*200_000, "token:"*33_000, "token:" + " "*200_000, "token: " + "a"*200_000,
+    "hf_"*70_000, ("hf_" + "a"*29 + " ")*7_000, "xoxb-"*40_000, ("xoxb-" + "a"*9 + " ")*14_000,
+    "AIza"*50_000, ("AIza" + "a"*34 + " ")*5_200, "glpat-"*34_000, ("glpat-" + "a"*19 + " ")*8_000,
 ], ids=["a", "dash", "equals", "space", "names", "assignments", "gap", "begin",
         "jwt-run", "jwt-dots", "jwt-long", "bearers", "bearer-gap",
-        "urls", "url-long", "annotations", "annotation-gap", "annotation-long"])
+        "urls", "url-long", "annotations", "annotation-gap", "annotation-long",
+        "hf-run", "hf-short", "slack-run", "slack-short", "google-run", "google-short", "gitlab-run", "gitlab-short"])
 def test_long_input_is_fast(text):
     start = time.perf_counter()
     find_secrets(text)

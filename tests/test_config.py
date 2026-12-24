@@ -29,8 +29,8 @@ def test_env_overrides_repo(tmp_path, monkeypatch):
     assert load_config(tmp_path / "config.toml").repo == "x/y"
 
 
-def test_file_overrides_defaults_and_unknown_keys_are_ignored(tmp_path):
-    (tmp_path / "config.toml").write_text(MINIMAL + 'max_answers = 5\ndb_path = "~/x.db"\nnot_a_key = 1\n')
+def test_file_overrides_defaults(tmp_path):
+    (tmp_path / "config.toml").write_text(MINIMAL + 'max_answers = 5\ndb_path = "~/x.db"\n')
     c = load_config(tmp_path / "config.toml")
     assert (c.max_answers, c.db_path) == (5, Path.home() / "x.db")
 
@@ -164,3 +164,24 @@ def test_a_bad_setting_is_a_config_error_naming_the_key(tmp_path, key, value):
 ])
 def test_the_smallest_and_edge_numbers_load(tmp_path, key, value):
     assert getattr(load_config(_config_with(tmp_path, key, value)), key) == float(value)
+
+
+@pytest.mark.parametrize("line, key", [
+    ("not_a_key = 1", "not_a_key"), ('serve_onyl = ["ann"]', "serve_onyl"), ("[limits]\npoll_seconds = 5", "limits"),
+])
+def test_a_setting_that_is_not_known_is_an_error_naming_it(tmp_path, line, key):
+    (tmp_path / "config.toml").write_text(MINIMAL + line + "\n")
+    with pytest.raises(ConfigError, match=f"unknown setting.*{key}"):
+        load_config(tmp_path / "config.toml")
+
+
+def test_a_misspelt_required_setting_is_named_as_written(tmp_path):
+    (tmp_path / "config.toml").write_text(MINIMAL.replace("answer_model", "answer_modle"))
+    with pytest.raises(ConfigError, match="answer_modle"):
+        load_config(tmp_path / "config.toml")
+
+
+def test_expiry_days_is_at_most_a_year_as_sync_reads_back(tmp_path):
+    assert load_config(_config_with(tmp_path, "expiry_days", "365")).expiry_days == 365
+    with pytest.raises(ConfigError, match="expiry_days"):
+        load_config(_config_with(tmp_path, "expiry_days", "366"))

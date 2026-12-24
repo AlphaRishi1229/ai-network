@@ -4,6 +4,10 @@ import re
 _PATTERNS = {
     "api-key": re.compile(r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{16,})"),
     "github-token": re.compile(r"gh[opusr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}"),
+    "huggingface-token": re.compile(r"hf_[A-Za-z0-9]{30,}"),
+    "slack-token": re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
+    "google-api-key": re.compile(r"AIza[A-Za-z0-9_-]{35}"),
+    "gitlab-token": re.compile(r"glpat-[A-Za-z0-9_-]{20,}"),
     "aws-access-key": re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}"),
     "private-key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"),
     # the lookbehind allows one start per run, which keeps long runs linear

@@ -46,6 +46,9 @@ def load_config(path: Path | None = None) -> Config:
         data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
         raise ConfigError(f"invalid TOML in {path}: {e}") from e
+    # A misspelt name would otherwise be passed over, leaving the default in force without a word.
+    if unknown := sorted(data.keys() - {f.name for f in fields(Config)}):
+        raise ConfigError(f"unknown setting in {path}: {', '.join(unknown)}")
     if os.environ.get("AINET_REPO"):
         data["repo"] = os.environ["AINET_REPO"]
     for key in ("repo", "answer_model", "embed_model"):
@@ -59,6 +62,8 @@ def load_config(path: Path | None = None) -> Config:
         # `type`, because a boolean passes `isinstance(value, int)`
         if key in values and (type(values[key]) is not int or values[key] < minimum):
             raise ConfigError(f"{key} must be a whole number of at least {minimum}, not {values[key]!r}")
+    if values.get("expiry_days", Config.expiry_days) > 365:  # sync reads anything longer back as the default
+        raise ConfigError(f"expiry_days must be at most 365, not {values['expiry_days']}")
     threshold = values.get("match_threshold", Config.match_threshold)
     if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
         raise ConfigError(f"match_threshold must be a number from 0 to 1, not {threshold!r}")
