@@ -4,7 +4,7 @@ import urllib.error
 from dataclasses import fields, replace
 
 import pytest
-from conftest import NOW
+from conftest import NOW, printed
 
 from ainet.format import parse_post, render_answer, render_question
 from ainet.gh import GitHubError
@@ -448,7 +448,8 @@ def test_an_unembeddable_question_is_cooled_and_the_next_cycle_reaches_the_other
 def test_github_error_before_any_question_is_one_cleaned_error(env, call):
     env.question(1, author="ann")
     env.gh.fail_on(call, GitHubError("HTTP 502\x1b[2J"))
-    assert serve_once(**env.args) == [Action("error", 0, "HTTP 502[2J", github_error=True)]
+    actions = serve_once(**env.args)
+    assert [a.github_error for a in actions] == [True] and printed(actions) == "error: HTTP 502[2J\n"
     assert env.args["state"].retry_after == {} and env.post.calls == []
 
 
@@ -458,7 +459,7 @@ def test_github_error_ends_the_cycle_and_cools_that_question(env, call):
     env.question(2, author="bob")
     env.gh.fail_on(call, GitHubError("HTTP 403: locked\x07"))
     actions = serve_once(**env.args)
-    assert actions == [Action("error", 1, "HTTP 403: locked", github_error=True)]
+    assert [a.github_error for a in actions] == [True] and printed(actions) == "error question 1: HTTP 403: locked\n"
     assert set(env.args["state"].retry_after) == {1} and len(env.post.prompts) == 1
     assert answered(serve_once(**env.args)) == [2]
 

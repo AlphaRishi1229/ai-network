@@ -15,6 +15,11 @@ def clean_for_terminal(text: str) -> str:
     return _UNPRINTABLE.sub("", text)
 
 
+def one_line(value: object) -> str:
+    """`value` as one line that is safe to print; error messages can quote GitHub or the model server."""
+    return clean_for_terminal(" ".join(str(value).split()))
+
+
 def outgoing(text: str) -> str:
     """Clean a post body; format.py makes it inert by fencing it, not this function."""
     return clean_for_terminal(text)

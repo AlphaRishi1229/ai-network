@@ -34,7 +34,7 @@ def test_env_asks_parses_the_log(env):
 def test_env_question_writes_only_to_github(env):
     env.question(2, answers=3, age_hours=5)
     assert env.store.questions() == [] and env.gh.issues[2]["created_at"] == "2026-12-23T19:00:00Z"
-    sync(env.gh, env.store, NOW)
+    sync(env.gh, env.store)
     assert env.store.question(2).text == "question 2"
     assert [(a.comment_id, a.author, a.created_at, a.text) for a in env.store.answers(2)] == [
         (201, "bob", "2026-12-23T19:01:00Z", "answer by bob"),
@@ -45,7 +45,7 @@ def test_env_question_writes_only_to_github(env):
 
 def test_env_question_donated_marks_question_and_answers(env):
     env.question(1, author="cat", answer_authors=["bob"], donated=True, state="closed")
-    sync(env.gh, env.store, NOW)
+    sync(env.gh, env.store)
     question = env.store.question(1)
     assert question.donated and question.closed and question.author == "cat"
     assert env.store.answer(101).donated

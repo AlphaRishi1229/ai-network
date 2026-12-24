@@ -47,7 +47,13 @@ def read_members(gh: GitHub) -> set[str]:
     return members
 
 
-def sync(gh: GitHub, store: Store, now: str) -> SyncResult:
+def unchanged(gh: GitHub, answer: Answer) -> bool:
+    """Whether the comment on GitHub is still the one that was read: there, and not edited since."""
+    listed = {c["id"]: c["updated_at"] for c in gh.list_comments(answer.question_number)}
+    return listed.get(answer.comment_id) == answer.updated_at
+
+
+def sync(gh: GitHub, store: Store) -> SyncResult:
     # Fetch: read everything into memory and write nothing, so a GitHubError leaves the store as it was.
     members = read_members(gh)
     # shortcut: lists the whole board on every sync, fine below about 2,000 posts; switch to incremental listing after that

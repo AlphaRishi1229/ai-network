@@ -14,10 +14,17 @@ from ainet.config import Config
 from ainet.format import parse_post, render_answer, render_question, title_for
 from ainet.gh import REACTIONS, GitHubError
 from ainet.llm import VOTE_RULES
-from ainet.serve import ServeState
+from ainet.serve import ServeState, print_actions
 from ainet.store import Answer, Question, Reaction, Store
 
 NOW = "2026-12-24T00:00:00Z"
+
+
+def printed(actions):
+    """What `serve` prints for these actions, without the time."""
+    out = io.StringIO()
+    print_actions(actions, NOW, out)
+    return out.getvalue().replace(f"{NOW} ", "")
 
 
 @pytest.fixture

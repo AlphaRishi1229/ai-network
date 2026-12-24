@@ -17,8 +17,8 @@ from ainet.rank import counted, rank, scores
 from ainet.search import index_missing, nearest
 from ainet.secrets import find_secrets
 from ainet.store import Answer, Question, Store
-from ainet.sync import expires_days, read_members, sync
-from ainet.textsafe import clean_for_terminal, outgoing
+from ainet.sync import expires_days, read_members, sync, unchanged
+from ainet.textsafe import one_line, outgoing
 
 COOLDOWN_HOURS = 6
 MAX_VOTES_PER_CYCLE = 5  # vote generations; the daily cap on askers covers answers only
@@ -43,7 +43,7 @@ class ServeState:
 
 
 def _github_error(number: int, error: GitHubError) -> Action:
-    return Action("error", number, clean_for_terminal(str(error)), github_error=True)
+    return Action("error", number, str(error), github_error=True)
 
 
 def _cooldown_end(now: str) -> str:
@@ -209,8 +209,7 @@ def _vote(gh: GitHub, store: Store, cfg: Config, post, viewer: str, now: str, st
             chosen = answers[choice - 1]
             try:
                 # The vote would count for whatever the answer says now, so it must still be what the model read.
-                listed = {c["id"]: c["updated_at"] for c in gh.list_comments(q.number)}
-                if listed.get(chosen.comment_id) != chosen.updated_at:
+                if not unchanged(gh, chosen):
                     reason = "the answer changed"
                 else:
                     reason = _left_the_list(read_members(gh), viewer, q.author)
@@ -233,7 +232,7 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
     """Sync, index, answer and vote, updating `state`."""
     try:
         viewer = gh.viewer()
-        sync(gh, store, now)
+        sync(gh, store)
     except GitHubError as e:
         return [_github_error(0, e)]
     members = store.members()
@@ -300,11 +299,6 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
     return actions
 
 
-def _printable(line: str) -> str:
-    """One line that is safe for a terminal; details and error messages can quote GitHub or the model server."""
-    return clean_for_terminal(" ".join(line.split()))
-
-
 def print_actions(actions: list[Action], when: str, out: TextIO) -> None:
     for action in actions:
         line = f"{when} {action.kind}"
@@ -312,7 +306,7 @@ def print_actions(actions: list[Action], when: str, out: TextIO) -> None:
             line += f" question {action.question}"
         if action.detail:
             line += f": {action.detail}"
-        print(_printable(line), file=out)
+        print(one_line(line), file=out)
     out.flush()
 
 
@@ -328,7 +322,7 @@ def serve_loop(
             actions = serve_once(gh=gh, store=store, cfg=cfg, post=post, now=now, state=state)
             print_actions(actions, now, out)
         except Exception as e:  # unattended for weeks: say what happened and carry on
-            print(_printable(f"cycle failed: {type(e).__name__}: {e}"), file=out, flush=True)
+            print(one_line(f"cycle failed: {type(e).__name__}: {e}"), file=out, flush=True)
             actions = []
         github_failed = any(a.github_error for a in actions)
         sleep(GITHUB_ERROR_PAUSE if github_failed else cfg.poll_seconds + random.uniform(0, 30))

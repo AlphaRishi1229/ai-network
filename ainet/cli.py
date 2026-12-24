@@ -24,8 +24,8 @@ from ainet.secrets import find_secrets
 from ainet.serve import ServeState, print_actions, serve_loop, serve_once
 from ainet.stats import compute_stats
 from ainet.store import Answer, Question, Store
-from ainet.sync import read_members, sync
-from ainet.textsafe import clean_for_terminal, outgoing, safe_title
+from ainet.sync import read_members, sync, unchanged
+from ainet.textsafe import clean_for_terminal, one_line, outgoing, safe_title
 
 MAX_DONATED_ANSWER_CHARS = 20_000
 
@@ -180,11 +180,6 @@ def _refuse_secret(ctx: Context, found: list[str]) -> int:
     )
 
 
-def _one_line(error: Exception) -> str:
-    """An error as one printable line; `gh` error text can quote GitHub."""
-    return clean_for_terminal(" ".join(str(error).split()))
-
-
 def _ask_to_post(
     ctx: Context, login: str, members: set[str], title: str, bodies: list[str], not_member: str
 ) -> int | None:
@@ -201,7 +196,7 @@ def _ask_to_post(
 
 
 def _sync(ctx: Context, args: argparse.Namespace) -> int:
-    done = sync(ctx.gh, ctx.store, ctx.now)
+    done = sync(ctx.gh, ctx.store)
     questions, answers = done.removed
     print(
         f"Kept {done.questions} questions and {done.answers} answers."
@@ -212,14 +207,14 @@ def _sync(ctx: Context, args: argparse.Namespace) -> int:
 
 
 def _check(ctx: Context, args: argparse.Namespace) -> int:
-    sync(ctx.gh, ctx.store, ctx.now)
+    sync(ctx.gh, ctx.store)
     if not _stored(ctx.store.question, args.number):
         return _refuse(ctx, f"{args.number} is not a question on the board.")
     return 0 if show_question(ctx.store, ctx.cfg.repo, args.number, ctx.now, ctx.stdout) else 1
 
 
 def _verdict(ctx: Context, args: argparse.Namespace) -> int:
-    sync(ctx.gh, ctx.store, ctx.now)
+    sync(ctx.gh, ctx.store)
     answer = _stored(ctx.store.answer, args.answer_id)
     if not answer:
         return _refuse(ctx, f"{args.answer_id} is not an answer on the board.")
@@ -258,8 +253,7 @@ def _verdict(ctx: Context, args: argparse.Namespace) -> int:
             " Remove your reactions on GitHub, then run this again.",
         )
     # The reaction counts for whatever GitHub shows now, which may have changed since the sync.
-    listed = {c["id"]: c["updated_at"] for c in ctx.gh.list_comments(answer.question_number)}
-    if listed.get(answer.comment_id) != answer.updated_at:
+    if not unchanged(ctx.gh, answer):
         return _refuse(ctx, unread)
     ctx.gh.react(answer.comment_id, content)
     print("Recorded.", file=ctx.stdout)
@@ -354,7 +348,7 @@ def _ask(ctx: Context, args: argparse.Namespace) -> int:
     if found and not args.allow_flagged:
         return _refuse_secret(ctx, found)
 
-    sync(ctx.gh, ctx.store, ctx.now)
+    sync(ctx.gh, ctx.store)
     vec = embed(text, ctx.cfg, ctx.post)  # first: once it works, a later failure is about one stored question
     unindexed, stopped_early = _index_what_can_be(ctx)
     ranked = []
@@ -406,7 +400,7 @@ def _donate(ctx: Context, args: argparse.Namespace) -> int:
         try:
             text = Path(path).read_text(encoding="utf-8-sig")  # an editor's byte order mark is not part of the text
         except (OSError, UnicodeDecodeError) as e:
-            return _refuse(ctx, f"Could not read the {name} file: {_one_line(e)}")
+            return _refuse(ctx, f"Could not read the {name} file: {one_line(e)}")
         texts.append(outgoing(text.strip()))
     question, answer = texts
     if not question.strip():
@@ -448,7 +442,7 @@ def _donate(ctx: Context, args: argparse.Namespace) -> int:
         except GitHubError as e:
             return _refuse(
                 ctx,
-                f"The question was posted as #{number} but the answer was not: {_one_line(e)}."
+                f"The question was posted as #{number} but the answer was not: {one_line(e)}."
                 " Close that issue on GitHub and run donate again.",
             )
     print(f"Posted question {number}.", file=ctx.stdout)
@@ -461,7 +455,7 @@ def _rate(pair: tuple[int, int]) -> str:
 
 
 def _stats(ctx: Context, args: argparse.Namespace) -> int:
-    sync(ctx.gh, ctx.store, ctx.now)
+    sync(ctx.gh, ctx.store)
     s = compute_stats(ctx.store, ctx.cfg.asks_log, ctx.store.members(), ctx.now)
     judged, answered = s.judged_of_answered
     median = "n/a" if s.median_minutes is None else math.floor(s.median_minutes + 0.5)  # half up; never negative
@@ -593,7 +587,7 @@ def main(
         )
         return args.run(ctx, args)
     except (GitHubError, ModelUnavailable, ConfigError, sqlite3.Error) as e:
-        print("ainet: " + _one_line(e), file=stderr)
+        print("ainet: " + one_line(e), file=stderr)
         return 1
     except KeyboardInterrupt:
         print("\nStopped.", file=stderr)  # the newline ends the line the terminal's ^C is on

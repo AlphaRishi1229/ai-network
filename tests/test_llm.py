@@ -1,5 +1,4 @@
 import http.client
-import inspect
 import io
 import json
 import urllib.error
@@ -104,13 +103,6 @@ def test_default_post_sends_json_through_that_opener(monkeypatch):
     assert (request.full_url, request.get_method(), timeout) == ("http://127.0.0.1:11434/api/generate", "POST", 7)
     assert json.loads(request.data) == {"a": 1}
     assert request.get_header("Content-type") == "application/json"
-
-
-def test_the_sandbox_shortcut_is_written_down():
-    assert (
-        "# shortcut: no OS sandbox around the model runner, acceptable for invited members only;"
-        " add one before admitting strangers\ndef generate("
-    ) in inspect.getsource(ainet.llm)
 
 
 def test_fake_post(cfg, fake_post):

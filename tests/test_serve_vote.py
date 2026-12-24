@@ -4,7 +4,7 @@ import re
 from dataclasses import replace
 
 import pytest
-from conftest import NOW
+from conftest import NOW, printed
 
 from ainet.format import render_answer
 from ainet.gh import GitHubError
@@ -189,7 +189,8 @@ def test_github_error_while_voting(env):
 def test_a_github_error_while_voting_ends_the_cycle(env, call):
     full(env, 1); full(env, 2); env.post.vote_reply("1")
     env.gh.fail_on(call, GitHubError("HTTP 403: locked\x07"))
-    assert serve_once(**env.args) == [Action("error", 1, "HTTP 403: locked", github_error=True)]
+    actions = serve_once(**env.args)
+    assert [a.github_error for a in actions] == [True] and printed(actions) == "error question 1: HTTP 403: locked\n"
     assert set(env.args["state"].vote_retry_after) == {1} and len(env.post.prompts) == 1
     assert voted(serve_once(**env.args)) == [2]
 
