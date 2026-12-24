@@ -286,3 +286,35 @@ def test_a_question_cooling_for_answering_is_still_voted_on(env):
     env.args["state"].retry_after[1] = NOW_PLUS_6H
     env.post.vote_reply("1")
     assert voted(serve_once(**env.args)) == [1]
+
+
+def _raise(error):
+    def hook():
+        raise error
+
+    return hook
+
+
+def test_an_unexpected_error_in_a_vote_keeps_the_cycles_actions_and_cools_that_question(env):
+    env.question(1, author="ann")
+    full(env, 2)
+    full(env, 3)
+    env.post.vote_reply("1")
+    env.gh.on_list_comments(2, _raise(RuntimeError("boom")))  # the re-read before voting
+    assert cycle(env) == [
+        Action("answered", 1, ""),
+        Action("error", 2, "unexpected error: RuntimeError: boom"),
+        Action("voted", 3, f"answer {env.comment_id(3, 'bob')}"),
+    ]
+    state = env.args["state"]
+    assert state.vote_retry_after == {2: NOW_PLUS_6H} and state.retry_after == {}
+    prompts = len(env.post.prompts)
+    assert cycle(env) == [] and len(env.post.prompts) == prompts
+
+
+def test_a_keyboard_interrupt_while_voting_is_not_caught(env):
+    full(env, 1)
+    env.post.vote_reply("1")
+    env.gh.on_list_comments(1, _raise(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        cycle(env)

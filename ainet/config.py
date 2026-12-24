@@ -10,6 +10,13 @@ from pathlib import Path
 _LOCAL_URL = r"http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]{1,5})?([/?#].*)?"
 
 
+# The smallest value each whole-number setting may take.
+_MINIMUMS = {
+    "max_answers": 1, "expiry_days": 1, "daily_cap_per_asker": 1, "answer_max_tokens": 1,
+    "answer_timeout_s": 1, "poll_seconds": 1, "vote_wait_hours": 0,
+}
+
+
 class ConfigError(Exception):
     pass
 
@@ -45,6 +52,16 @@ def load_config(path: Path | None = None) -> Config:
         if not data.get(key):
             raise ConfigError(f"missing config key: {key} (set it in {path})")
     values = {f.name: data[f.name] for f in fields(Config) if f.name in data}
+    for key in ("repo", "answer_model", "embed_model", "ollama_url"):
+        if key in values and not isinstance(values[key], str):
+            raise ConfigError(f"{key} must be a string")  # not echoed: it could hold a URL with a password
+    for key, minimum in _MINIMUMS.items():
+        # `type`, because a boolean passes `isinstance(value, int)`
+        if key in values and (type(values[key]) is not int or values[key] < minimum):
+            raise ConfigError(f"{key} must be a whole number of at least {minimum}, not {values[key]!r}")
+    threshold = values.get("match_threshold", Config.match_threshold)
+    if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
+        raise ConfigError(f"match_threshold must be a number from 0 to 1, not {threshold!r}")
     repo = values["repo"]
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         raise ConfigError(f"repo must be owner/name, not {repo!r}")

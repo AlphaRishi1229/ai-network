@@ -133,3 +133,34 @@ def test_the_refused_url_is_not_echoed(tmp_path):
     with pytest.raises(ConfigError) as caught:
         load_config(tmp_path / "config.toml")
     assert "hunter2" not in str(caught.value)
+
+
+def _config_with(tmp_path, key, value):
+    """A minimal config file with `key` set to the TOML `value`."""
+    settings = {"repo": '"o/r"', "answer_model": '"m"', "embed_model": '"e"'} | {key: value}
+    path = tmp_path / "config.toml"
+    path.write_text("".join(f"{k} = {v}\n" for k, v in settings.items()))
+    return path
+
+
+WHOLE = ["max_answers", "expiry_days", "daily_cap_per_asker", "answer_max_tokens", "answer_timeout_s", "poll_seconds"]
+BAD = [
+    *[(key, value) for key in WHOLE for value in ("0", "-1", "1.5", "true", '"90"')],
+    *[("vote_wait_hours", value) for value in ("-1", "1.5", "false", '"6"')],
+    *[("match_threshold", value) for value in ("2", "-0.1", "nan", "true", '"0.8"')],
+    *[(key, value) for key in ("repo", "answer_model", "embed_model", "ollama_url") for value in ("5", '["x"]')],
+]
+
+
+@pytest.mark.parametrize("key,value", BAD)
+def test_a_bad_setting_is_a_config_error_naming_the_key(tmp_path, key, value):
+    with pytest.raises(ConfigError, match=key):
+        load_config(_config_with(tmp_path, key, value))
+
+
+@pytest.mark.parametrize("key,value", [
+    *[(key, "1") for key in WHOLE], ("vote_wait_hours", "0"),
+    ("match_threshold", "0"), ("match_threshold", "1"), ("match_threshold", "0.5"),
+])
+def test_the_smallest_and_edge_numbers_load(tmp_path, key, value):
+    assert getattr(load_config(_config_with(tmp_path, key, value)), key) == float(value)

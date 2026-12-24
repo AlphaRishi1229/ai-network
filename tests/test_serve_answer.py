@@ -466,3 +466,31 @@ def test_a_rate_limited_post_cools_the_question_and_costs_one_generation(env, me
         cycle(env)
     state = env.args["state"]
     assert state.retry_after == {1: NOW_PLUS_6H} and len(env.post.prompts) == 1 and state.spent["ann"] == [NOW]
+
+
+def _raise(error):
+    def hook():
+        raise error
+
+    return hook
+
+
+def test_an_unexpected_error_keeps_the_cycles_actions_and_cools_that_question(env):
+    for n in (1, 2, 3):
+        env.question(n)
+    env.gh.on_list_comments(2, _raise(RuntimeError("boom")))  # the re-read before posting
+    assert cycle(env) == [
+        Action("answered", 1, ""),
+        Action("error", 2, "unexpected error: RuntimeError: boom"),
+        Action("answered", 3, ""),
+    ]
+    state = env.args["state"]
+    assert state.retry_after == {2: NOW_PLUS_6H} and state.vote_retry_after == {}
+    assert cycle(env) == [] and len(env.post.prompts) == 3
+
+
+def test_a_keyboard_interrupt_while_answering_is_not_caught(env):
+    env.question(1)
+    env.gh.on_list_comments(1, _raise(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        cycle(env)

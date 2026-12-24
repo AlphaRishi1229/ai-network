@@ -62,6 +62,12 @@ def _in_force(retry_after: dict[int, str], now: str) -> dict[int, str]:
     return {number: until for number, until in retry_after.items() if now < until <= latest}
 
 
+def _unexpected(retry_after: dict[int, str], number: int, now: str, error: Exception) -> Action:
+    """A bug or a surprise on one question must not lose what the cycle already did, or come round every cycle."""
+    _cool(retry_after, number, now)
+    return Action("error", number, f"unexpected error: {type(error).__name__}: {error}")
+
+
 def _under_cap(state: ServeState, cfg: Config, author: str, now: str) -> bool:
     """Whether another generation may be spent on this author. Forgets those over a day old or later than now."""
     latest = datetime.fromisoformat(now)
@@ -172,35 +178,38 @@ def _vote(gh: GitHub, store: Store, cfg: Config, post, viewer: str, now: str, st
     actions = []
     # One generation each. Without a limit, a long list would keep the cycle from syncing and answering for hours.
     for q, answers in _votable(store, cfg, viewer, now, state)[:MAX_VOTES_PER_CYCLE]:
-        prompt = build_vote_prompt(q.text, [a.text for a in answers])
         try:
-            reply = generate(prompt, cfg, post)
-        except ModelUnavailable as e:
-            if e.server_level:  # no fault of the question's
-                actions.append(Action("error", 0, str(e)))
-            else:
+            prompt = build_vote_prompt(q.text, [a.text for a in answers])
+            try:
+                reply = generate(prompt, cfg, post)
+            except ModelUnavailable as e:
+                if e.server_level:  # no fault of the question's
+                    actions.append(Action("error", 0, str(e)))
+                else:
+                    _cool(state.vote_retry_after, q.number, now)
+                    actions.append(Action("error", q.number, str(e)))
+                break
+            choice = parse_vote(reply, len(answers))
+            if choice is None:
                 _cool(state.vote_retry_after, q.number, now)
-                actions.append(Action("error", q.number, str(e)))
-            break
-        choice = parse_vote(reply, len(answers))
-        if choice is None:
-            _cool(state.vote_retry_after, q.number, now)
-            actions.append(Action("error", q.number, "unreadable vote"))
-            continue
-        chosen = answers[choice - 1]
-        try:
-            # The vote would count for whatever the answer says now, so it must still be what the model read.
-            listed = {c["id"]: c["updated_at"] for c in gh.list_comments(q.number)}
-            if listed.get(chosen.comment_id) != chosen.updated_at:
-                _cool(state.vote_retry_after, q.number, now)
-                actions.append(Action("skipped", q.number, "the answer changed"))
+                actions.append(Action("error", q.number, "unreadable vote"))
                 continue
-            gh.react(chosen.comment_id, "rocket")
-        except GitHubError as e:
-            _cool(state.vote_retry_after, q.number, now)
-            actions.append(_github_error(q.number, e))
-            break
-        actions.append(Action("voted", q.number, f"answer {chosen.comment_id}"))
+            chosen = answers[choice - 1]
+            try:
+                # The vote would count for whatever the answer says now, so it must still be what the model read.
+                listed = {c["id"]: c["updated_at"] for c in gh.list_comments(q.number)}
+                if listed.get(chosen.comment_id) != chosen.updated_at:
+                    _cool(state.vote_retry_after, q.number, now)
+                    actions.append(Action("skipped", q.number, "the answer changed"))
+                    continue
+                gh.react(chosen.comment_id, "rocket")
+            except GitHubError as e:
+                _cool(state.vote_retry_after, q.number, now)
+                actions.append(_github_error(q.number, e))
+                break
+            actions.append(Action("voted", q.number, f"answer {chosen.comment_id}"))
+        except Exception as e:  # GitHubError and ModelUnavailable are handled above
+            actions.append(_unexpected(state.vote_retry_after, q.number, now, e))
     return actions
 
 
@@ -237,34 +246,37 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
     for q in _eligible(store, cfg, vectors, viewer, now, state):
         if not _under_cap(state, cfg, q.author, now):  # used up by an earlier question in this cycle
             continue
-        prompt = build_answer_prompt(q.text, _references(store, cfg, vectors, members, q.number, now))
-        state.spent[q.author].append(now)
         try:
-            reply = generate(prompt, cfg, post)
-        except ModelUnavailable as e:
-            if e.server_level:  # no fault of the question's
-                state.spent[q.author].pop()  # the entry appended just above
-                actions.append(Action("error", 0, str(e)))
-            else:
+            prompt = build_answer_prompt(q.text, _references(store, cfg, vectors, members, q.number, now))
+            state.spent[q.author].append(now)
+            try:
+                reply = generate(prompt, cfg, post)
+            except ModelUnavailable as e:
+                if e.server_level:  # no fault of the question's
+                    state.spent[q.author].pop()  # the entry appended just above
+                    actions.append(Action("error", 0, str(e)))
+                else:
+                    _cool(state.retry_after, q.number, now)
+                    actions.append(Action("error", q.number, str(e)))
+                break  # any failure of the model server ends the cycle
+            body, refusal = _checked(reply, cfg.answer_model)
+            if refusal:
                 _cool(state.retry_after, q.number, now)
-                actions.append(Action("error", q.number, str(e)))
-            break  # any failure of the model server ends the cycle
-        body, refusal = _checked(reply, cfg.answer_model)
-        if refusal:
-            _cool(state.retry_after, q.number, now)
-            actions.append(Action("error", q.number, refusal))
-            continue
-        try:
-            if reason := _reason_not_to_post(gh, store, cfg, members, viewer, q, now):
-                _cool(state.retry_after, q.number, now)
-                actions.append(Action("skipped", q.number, reason))
+                actions.append(Action("error", q.number, refusal))
                 continue
-            gh.create_comment(q.number, body)
-        except GitHubError as e:
-            _cool(state.retry_after, q.number, now)
-            actions.append(_github_error(q.number, e))
-            break
-        actions.append(Action("answered", q.number, ""))
+            try:
+                if reason := _reason_not_to_post(gh, store, cfg, members, viewer, q, now):
+                    _cool(state.retry_after, q.number, now)
+                    actions.append(Action("skipped", q.number, reason))
+                    continue
+                gh.create_comment(q.number, body)
+            except GitHubError as e:
+                _cool(state.retry_after, q.number, now)
+                actions.append(_github_error(q.number, e))
+                break
+            actions.append(Action("answered", q.number, ""))
+        except Exception as e:  # GitHubError and ModelUnavailable are handled above
+            actions.append(_unexpected(state.retry_after, q.number, now, e))
     else:  # nothing above ended the cycle
         actions += _vote(gh, store, cfg, post, viewer, now, state)
     return actions
