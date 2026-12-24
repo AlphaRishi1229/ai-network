@@ -336,5 +336,6 @@ class Env:
 
 
 @pytest.fixture
-def env(fake_gh, store, cfg, fake_post):
+def env(fake_gh, store, cfg, fake_post, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "80")  # output is wrapped to the terminal the tests happen to run in
     return Env(fake_gh, store, cfg, fake_post)

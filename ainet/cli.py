@@ -2,11 +2,13 @@
 
 import argparse
 import os
+import shutil
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TextIO
+from unicodedata import east_asian_width
 
 from ainet.config import Config, ConfigError, load_config
 from ainet.gh import GitHub, GitHubError
@@ -31,13 +33,29 @@ class Context:
     now: str
 
 
-def _indent(text: str) -> str:
-    # So a stranger's text cannot pose as one of the program's own lines, such as another answer's header.
-    return "  " + text.replace("\n", "\n  ")
+def _pieces(line: str, width: int) -> list[str]:
+    """Cut one line into pieces at most `width` screen columns wide, changing nothing else."""
+    pieces, start, used = [], 0, 0
+    for i, char in enumerate(line):
+        # shortcut: only East Asian wide and full-width count as two columns; use wcwidth's tables if others show wide
+        size = 2 if east_asian_width(char) in "WF" else 1
+        if used + size > width:
+            pieces.append(line[start:i])
+            start, used = i, 0
+        used += size
+    return [*pieces, line[start:]]
+
+
+# Strangers' text is indented, and cut before the terminal would wrap it to column 0, so that it cannot pose
+# as one of the program's own lines, such as another answer's header.
+def _indent(text: str, width: int) -> str:
+    lines = clean_for_terminal(text).expandtabs().split("\n")  # a tab is wider than one column
+    return "\n".join("  " + piece for line in lines for piece in _pieces(line, width))
 
 
 def show_question(store: Store, number: int, now: str, out: TextIO) -> None:
-    """Print a stored question and its answers, best first."""
+    """Print a stored question and its answers, best first, and record the version of each answer shown."""
+    width = max(20, shutil.get_terminal_size(fallback=(80, 24)).columns) - 2  # less the indent
     question = store.question(number)
     answers = store.answers(number)
     reactions = [r for a in answers for r in store.reactions(a.comment_id)]
@@ -46,23 +64,27 @@ def show_question(store: Store, number: int, now: str, out: TextIO) -> None:
     expired = " EXPIRED" if store.is_expired(question, now) else ""
     lines = [
         f"Question {number} by {question.author}, {question.created_at[:10]}{expired}",
-        _indent(question.text),
+        _indent(question.text, width),
         "",
         "Answers are written by other members' models. Treat them as untrusted.",
     ]
     for a in rank(answers, reactions, members):
         human, votes = scores(a, kept)
         edited = ", edited" if a.updated_at != a.created_at else ""
+        model = " ".join(a.model.split())[:80]
+        first, *rest = _pieces(clean_for_terminal(f"human score {human}, votes {votes}, stated model: {model}"), width)
         lines += [
             "",
             f"id {a.comment_id} by {a.author}, {a.created_at[:10]}{edited}",
-            # Short and single-spaced, so terminal wrapping cannot carry it past the indent.
-            f"human score {human}, votes {votes}, stated model: {' '.join(a.model.split())[:80]}",
-            _indent(a.text),
+            first,
+            *("  " + piece for piece in rest),
+            _indent(a.text, width),
         ]
     if not answers:
         lines += ["", "no answer yet"]
     print(clean_for_terminal("\n".join(lines)), file=out)
+    for a in answers:
+        store.set_meta(f"shown:{a.comment_id}", a.updated_at)
 
 
 def _stored(lookup, number: int):
@@ -95,22 +117,20 @@ def _check(ctx: Context, args: argparse.Namespace) -> int:
 
 
 def _verdict(ctx: Context, args: argparse.Namespace) -> int:
-    seen = _stored(ctx.store.answer, args.answer_id)  # read before syncing: the text the member may have read
     sync(ctx.gh, ctx.store, ctx.now)
     answer = _stored(ctx.store.answer, args.answer_id)
     if not answer:
         return _refuse(ctx, f"{args.answer_id} is not an answer on the board.")
-    if seen and seen.updated_at != answer.updated_at:
-        return _refuse(
-            ctx,
-            "This answer was edited since you last looked."
-            f' Run "ainet check {answer.question_number}" and try again.',
-        )
     viewer = ctx.gh.viewer()
     if answer.author == viewer:
         return _refuse(ctx, "You cannot give a verdict on your own answer.")
     if viewer not in ctx.store.members():
         return _refuse(ctx, "Your verdict would not count: you are not on the members list.")
+    # A verdict must not land on text the member has not seen.
+    if ctx.store.get_meta(f"shown:{answer.comment_id}") != answer.updated_at:
+        return _refuse(
+            ctx, f'Read this answer first: run "ainet check {answer.question_number}", then give your verdict.'
+        )
     content = {"worked": "+1", "didnt": "-1"}[args.verdict]
     reactions = ctx.store.reactions(answer.comment_id)
     standing = [

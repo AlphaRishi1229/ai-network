@@ -1,6 +1,7 @@
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
+from unicodedata import east_asian_width
 
 import pytest
 
@@ -49,13 +50,58 @@ def test_check_scores_only_the_reactions_that_count(env):
     assert "human score 0, votes 0," in env.out()
 
 
-def test_check_keeps_a_padded_model_value_short_and_on_one_line(env):
+def test_check_keeps_a_padded_model_value_short_and_on_one_line(env, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "200")
     env.question(1, answer_authors=["bob"])
     padding = " " * 100 + "\r\u2028\x0c\t" + " " * 100
     model = f"big{padding}model{padding}" + "x" * 200
     env.gh.edit_comment(101, f"{MARKER_A}\nmodel: {model}\n\n---\nhello", updated_at=NOW)
     env.run("check", "1")
     assert f"stated model: big model {'x' * 70}\n  hello\n" in env.out()
+
+
+def _columns(line):
+    return sum(2 if east_asian_width(char) in "WF" else 1 for char in line)
+
+
+def _answer_text_lines(env):
+    lines = env.out().removesuffix("\n").split("\n")
+    return lines[next(i for i, line in enumerate(lines) if line.startswith("human score")) + 1 :]
+
+
+def test_check_wraps_long_lines_so_no_text_reaches_column_0(env):
+    line = "start" + " " * 400 + "id 999 by ann" + "z" * 82
+    assert len(line) == 500
+    env.question(1, text=line, answer_authors=["bob"], answer_texts={"bob": f"{line}\n\n  own  indent  "})
+    env.run("check", "1")
+    printed = _answer_text_lines(env)
+    assert all(piece.startswith("  ") and len(piece) <= 80 for piece in printed)
+    assert "".join(piece[2:] for piece in printed[:-2]) == line
+    assert printed[-2:] == ["  ", "    own  indent  "]
+    assert not any(out.startswith(("id 999", "z")) for out in env.out().split("\n"))
+
+
+@pytest.mark.parametrize("padding", ["\u3000", "\t", "\U0001f600"])
+def test_check_wraps_by_screen_columns_not_characters(env, padding):
+    env.question(1, answer_authors=["bob"], answer_texts={"bob": "a" + padding * 100 + "id 999 by ann"})
+    env.run("check", "1")
+    printed = _answer_text_lines(env)
+    assert "\t" not in env.out() and all(p.startswith("  ") and _columns(p) <= 80 for p in printed)
+
+
+@pytest.mark.parametrize("columns, widest", [("40", 40), ("5", 20)])
+def test_check_wraps_to_the_terminal_width_but_not_below_20(env, monkeypatch, columns, widest):
+    monkeypatch.setenv("COLUMNS", columns)
+    env.question(1, answer_authors=["bob"], answer_texts={"bob": "a" * 100})
+    env.run("check", "1")
+    assert max(map(len, _answer_text_lines(env))) == widest
+
+
+def test_check_indents_the_rest_of_a_long_model_value(env):
+    env.question(1, answer_authors=["bob"])
+    env.gh.edit_comment(101, render_answer("hi", "x" * 42 + "id 999 by ann", [], False), updated_at=NOW)
+    env.run("check", "1")
+    assert f"stated model: {'x' * 40}\n  xxid 999 by ann\n  hi\n" in env.out()
 
 
 def test_check_says_when_there_is_no_answer(env):
@@ -97,6 +143,7 @@ def test_a_number_no_post_can_have_is_refused_in_one_line(env, number):
 
 def test_verdict(env):
     env.question(1, author="ann", answer_authors=["me", "bob"])
+    env.run("check", "1")
     assert env.run("verdict", str(env.comment_id(1, "me")), "worked") == 1  # own answer
     assert env.run("verdict", "424242", "worked") == 1  # unknown id
     assert env.run("verdict", str(env.comment_id(1, "bob")), "didnt") == 0
@@ -113,6 +160,7 @@ BOTH = (
 
 def test_worked_then_didnt_then_worked_is_explained(env):
     env.question(1, answer_authors=["bob"])
+    env.run("check", "1")
     assert env.run("verdict", "101", "worked") == 0
     assert env.run("verdict", "101", "didnt") == 0
     env.gh.calls.clear()
@@ -125,6 +173,7 @@ def test_the_later_of_two_verdicts_is_the_recorded_one(env):
     env.question(1, answer_authors=["bob"])
     env.gh.add_reaction(101, "me", "-1", created_at="2026-12-23T23:30:00Z")
     env.gh.add_reaction(101, "me", "+1", created_at="2026-12-23T23:45:00Z")
+    env.run("check", "1")
     assert env.run("verdict", "101", "worked") == 0 and "Already recorded." in env.out()
     assert env.run("verdict", "101", "didnt") == 1 and env.err() == BOTH
     assert env.gh.reactions_made == []
@@ -134,6 +183,7 @@ def test_worked_is_a_thumbs_up_even_after_didnt(env):
     env.question(1, answer_authors=["bob"])
     env.gh.add_reaction(101, "me", "-1")
     env.gh.add_reaction(101, "cat", "+1")  # someone else's verdict is not mine
+    env.run("check", "1")
     assert env.run("verdict", "101", "worked") == 0
     assert env.gh.reactions_made == [(101, "+1")]
 
@@ -143,17 +193,29 @@ def test_a_verdict_as_old_as_the_last_edit_is_already_recorded(env):
     env.gh.edit_comment(101, render_answer("changed", "m", [], False), updated_at=NOW)
     env.gh.add_reaction(101, "me", "+1", created_at=NOW)
     env.gh.add_reaction(101, "me", "rocket")  # a model vote is not a verdict
+    env.run("check", "1")
     assert env.run("verdict", "101", "worked") == 0 and "Already recorded." in env.out()
     assert env.gh.reactions_made == []
 
 
-def test_verdict_refuses_an_answer_edited_since_it_was_last_read(env):
+UNREAD = 'Read this answer first: run "ainet check 1", then give your verdict.\n'
+
+
+def test_verdict_needs_the_answer_to_have_been_shown(env):
+    env.question(1, answer_authors=["bob"])
+    assert env.run("verdict", "101", "worked") == 1
+    assert env.err() == UNREAD and env.gh.reactions_made == []
+    env.run("check", "1")
+    assert env.run("verdict", "101", "worked") == 0 and env.gh.reactions_made == [(101, "+1")]
+
+
+def test_verdict_refuses_an_edited_answer_until_it_is_shown_again(env):
     env.question(1, answer_authors=["bob"])
     env.run("check", "1")
     env.gh.edit_comment(101, render_answer("changed", "m", [], False), updated_at=NOW)
-    assert env.run("verdict", "101", "worked") == 1
-    assert env.err() == 'This answer was edited since you last looked. Run "ainet check 1" and try again.\n'
-    assert env.gh.reactions_made == []
+    for _ in range(2):  # a bare retry, after a sync has already brought the edit in, is refused too
+        assert env.run("verdict", "101", "worked") == 1
+        assert env.err() == UNREAD and env.gh.reactions_made == []
     env.run("check", "1")
     assert env.run("verdict", "101", "worked") == 0 and env.gh.reactions_made == [(101, "+1")]
 
@@ -163,6 +225,7 @@ def test_verdict_given_before_an_edit_is_explained(env):
     cid = env.comment_id(1, "bob")
     env.gh.add_reaction(cid, "me", "+1", created_at="2026-12-23T23:30:00Z")
     env.gh.edit_comment(cid, render_answer("changed", "m", [], False), updated_at="2026-12-23T23:45:00Z")
+    env.run("check", "1")
     assert env.run("verdict", str(cid), "worked") == 1
     assert env.err() == (
         "Your earlier verdict was given before this answer was edited and no longer counts."
@@ -176,6 +239,7 @@ def test_verdict_given_before_an_edit_is_explained(env):
 def test_non_member_cannot_give_a_verdict(env):
     env.gh.members = {"ann", "bob"}
     env.question(1, author="ann", answer_authors=["bob"])
+    env.run("check", "1")
     assert env.run("verdict", str(env.comment_id(1, "bob")), "worked") == 1 and env.gh.reactions_made == []
     assert env.err() == "Your verdict would not count: you are not on the members list.\n"
 
