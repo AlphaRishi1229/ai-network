@@ -635,3 +635,11 @@ def test_a_rejected_login_offers_the_token_first(setup):
     setup.gh.fail_on("viewer", GitHubError("no"))
     assert setup.run("3") == 1
     assert "`GH_TOKEN` (recommended, see step 4 in the README) or run `gh auth login`" in setup.err
+
+
+@pytest.mark.parametrize("name", ["llama3:8b-instruct-q4_K_M", "hf.co/bartowski/Llama-3.2-1B-Instruct-GGUF:Q4_K_M"])
+def test_real_model_names_with_underscores_slashes_and_dots_are_offered(setup, name):
+    setup.post.models = [EMBEDDER, completes(name)]
+    assert setup.run("1", "1") == 0, setup.err
+    assert load_config(setup.path).answer_model == name
+    assert setup.run() == 0, setup.out  # and the check of the file just written agrees

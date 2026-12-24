@@ -552,7 +552,7 @@ def settings_text(values: dict[str, str]) -> str:
 
 def _is_plain(name: str) -> bool:
     """Whether `setup` will offer, write or print in a command this model name: none a shell reads as more than text."""
-    return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]*", name) is not None
+    return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/_-]*", name) is not None
 
 
 def _is_embed_model(name: str, wanted: str) -> bool:
