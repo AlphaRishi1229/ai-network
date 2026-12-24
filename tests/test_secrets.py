@@ -37,9 +37,11 @@ from ainet.secrets import find_secrets
     ("ASIA" + "B"*16, "aws-access-key"),
     ("sk_live_" + "a1"*8, "api-key"),
     ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.c2lnbmF0dXJl", "jwt"),
-    ("Authorization: Bearer abcDEF123._~+/-abcDEF", "bearer-token"), ("Bearer\t" + "a"*20, "bearer-token"),
+    ("Authorization: Bearer abcDEF123._~+/-abcDEF", "bearer-token"), ("Bearer\t" + "a1"*10, "bearer-token"),
     ("postgres://admin:s3cretpw@db.example.com:5432/app", "url-credentials"),
-    ("https://bob:ghijkl@example.com", "url-credentials"),
+    ("https://bob:ghijk1@example.com", "url-credentials"),
+    ("Authorization: Bearer abcDEF123456ghiJKL7890", "bearer-token"),
+    ("postgres://admin:hunter2pass@db.internal/app", "url-credentials"),
 ])
 def test_patterns(text, name): assert name in find_secrets(text)
 
@@ -62,7 +64,9 @@ def test_patterns(text, name): assert name in find_secrets(text)
     'PASSWORD_HASHER = "pbkdf2_sha256"', "secretName: my-tls-secret-2024", "token_ids = input_ids_2",
     "Authorization: Bearer <token>", "https://example.com/path?a=1", "git@github.com:o/r.git",
     "postgres://localhost:5432/db",
-    "sk_live_" + "a"*15, "risk_live_" + "a"*20, "Bearer " + "a"*19, "https://bob:abcde@example.com",
+    "Bearer authentication/authorization", "Bearer <token>",
+    "postgres://user:password@localhost:5432/db", "https://user:secret@example.com",
+    "sk_live_" + "a"*15, "risk_live_" + "a"*20, "Bearer " + "1"*19, "https://bob:abcd1@example.com",
     "xeyJ" + "a"*10 + ".eyJ" + "a"*10, "eyJ" + "a"*9 + ".eyJ" + "a"*10,
 ])
 def test_ordinary_text_and_code_are_not_flagged(text): assert find_secrets(text) == []
@@ -70,7 +74,7 @@ def test_ordinary_text_and_code_are_not_flagged(text): assert find_secrets(text)
 
 def test_names_come_once_each_in_a_fixed_order():
     text = "\n".join([
-        "password = hunter2hunter2", "https://bob:ghijkl@example.com", "Bearer " + "a"*20,
+        "password = hunter2hunter2", "https://bob:ghijk1@example.com", "Bearer " + "a1"*10,
         "eyJ" + "a"*10 + ".eyJ" + "a"*10, "-----BEGIN EC PRIVATE KEY-----", "AKIA" + "A"*16,
         "ghp_" + "a"*36, "sk-" + "a"*30,
     ])

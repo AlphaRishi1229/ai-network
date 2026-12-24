@@ -8,8 +8,9 @@ _PATTERNS = {
     "private-key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"),
     # the lookbehind allows one start per run, which keeps long runs linear
     "jwt": re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}"),
-    "bearer-token": re.compile(r"Bearer\s+[A-Za-z0-9._~+/-]{20,}"),
-    "url-credentials": re.compile(r"://[^/\s:@]+:[^/\s:@]{6,}@"),
+    # both want a digit, so prose and placeholder passwords pass
+    "bearer-token": re.compile(r"Bearer\s+(?=[A-Za-z._~+/-]*[0-9])[A-Za-z0-9._~+/-]{20,}"),
+    "url-credentials": re.compile(r"://[^/\s:@]+:(?=[^/\s:@0-9]*[0-9])[^/\s:@]{6,}@"),
 }
 
 # A name that ends in a keyword, then an optional closing quote and bracket, then the separator,
