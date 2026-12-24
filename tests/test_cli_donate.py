@@ -132,9 +132,21 @@ def test_donate_reports_an_orphan_question(env, tmp_path):
     number = max(env.gh.issues)
     assert env.err() == (
         f"The question was posted as #{number} but the answer was not: boom."
-        " Close that issue on GitHub and run donate again.\n"
+        f" Add it with: ainet answer {number} --answer-file FILE --model NAME\n"
     )
     assert "Posted question" not in env.out()
+
+
+def test_answer_repairs_an_orphan_question(env, tmp_path):
+    env.gh.fail_on("create_comment", times=2); env.stdin("y")
+    args = files(tmp_path)
+    assert env.run("donate", *args, "--model", "x") == 1
+    number = max(env.gh.issues)
+    env.stdin("y")
+    assert env.run("answer", str(number), *args[2:], "--model", "x") == 0
+    assert [c.issue for c in env.gh.posted_comments] == [number]
+    env.run("stats")
+    assert "Donors: 1\nDonated questions: 1\n" in env.out()
 
 
 def test_the_orphan_error_is_one_clean_line(env, tmp_path):

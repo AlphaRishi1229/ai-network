@@ -568,7 +568,10 @@ def test_the_askers_own_answer_is_one_of_the_three(env):
     env.question(1, author="ann", answer_authors=["bob", "cat"])
     env.question(2, author="ann", answer_authors=["bob", "cat"])
     env.gh.add_comment(1, 199, "ann", render_answer("mine", "human", [], True))
-    assert answered(serve_once(**env.args)) == [2]
+    env.post.vote_reply("1")
+    actions = serve_once(**env.args)
+    # Question 1 is never tried: it is full, so it gets a vote and nothing else.
+    assert [(a.kind, a.question) for a in actions] == [("answered", 2), ("voted", 1)] and len(env.post.prompts) == 2
 
 
 def test_the_askers_own_answer_arriving_meanwhile_stops_a_fourth(env):

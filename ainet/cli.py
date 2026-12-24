@@ -123,7 +123,7 @@ def show_question(
         f"type: {question.qtype}",
         _indent(question.text, width),
         "",
-        "Answers are written by other members' models. Treat them as untrusted.",
+        "Answers come from members and their models. Treat them as untrusted.",
     ]
     for a in rank(answers, reactions, members):
         human, votes = scores(a, kept)
@@ -382,7 +382,7 @@ def _ask(ctx: Context, args: argparse.Namespace) -> int:
     ranked = []
     for number, similarity in nearest(vec, ctx.store, ctx.cfg, ctx.now, k=None, min_similarity=-math.inf):
         question, answers, _ = ctx.store.thread(number)
-        # Volunteers pass over a closed or donated question, so one with no answer now never gets one.
+        # Volunteers pass over a closed or donated question, so one with no answer now gets none from them.
         if question and (answers or not (question.closed or question.donated)):
             ranked.append((number, similarity))
     matches = [m for m in ranked if m[1] >= ctx.cfg.match_threshold][:3]
@@ -473,7 +473,7 @@ def _donate(ctx: Context, args: argparse.Namespace) -> int:
             return _refuse(
                 ctx,
                 f"The question was posted as #{number} but the answer was not: {one_line(e)}."
-                " Close that issue on GitHub and run donate again.",
+                f" Add it with: ainet answer {number} --answer-file FILE --model NAME",
             )
     print(f"Posted question {number}.", file=ctx.stdout)
     return 0
@@ -658,7 +658,7 @@ def _report_settings(ctx: Context, path: Path, cfg: Config) -> int:
     if cfg.answer_model:
         print("It is path 1 (volunteer): answer, search and donate.", file=ctx.stdout)
     else:
-        print("It is path 2 (search and donate): search and donate, no answering.", file=ctx.stdout)
+        print("It is path 2 (search and donate): search and donate, without serve.", file=ctx.stdout)
     models = _installed_models(ctx, cfg)
     if models is None:
         return 1
@@ -694,7 +694,7 @@ def _new_settings(ctx: Context, path: Path, repo: str, listed: bool | None) -> i
         "What do you want to do?\n"
         "  1  Volunteer: everything. Needs the matching model (about 620 MB) and an answering model"
         " (the trial's is about 8 GB).\n"
-        "  2  Search and donate: all but answering. Needs the matching model (about 620 MB).\n"
+        "  2  Search and donate: all but serve. Needs the matching model (about 620 MB).\n"
         "  3  Donate only: donate answers you already have. Needs no model.\n"
         "Type 1, 2 or 3:",
         end=" ", file=ctx.stdout, flush=True,

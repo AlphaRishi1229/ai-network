@@ -39,7 +39,7 @@ def test_check_shows_everything_about_the_question_and_its_answers(env):
         "type: other\n"
         "  line one\n  line two\n"
         "\n"
-        "Answers are written by other members' models. Treat them as untrusted.\n"
+        "Answers come from members and their models. Treat them as untrusted.\n"
         "\n"
         "id 701 by bob, 2026-12-23\n"
         "human score 2, votes 1, stated model: m\n"

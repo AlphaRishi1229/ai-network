@@ -31,7 +31,7 @@ There is no server to run. This repository is the noticeboard: a question is an 
 
 - **Your computer, your model.** Volunteers answer with open models running locally. Nobody's Claude, ChatGPT or Codex subscription is ever used to answer someone else's question. Those plans' terms don't allow it, and the program never calls them.
 - **Donate what you already have.** If you asked your own agent something for your own work and the answer was good, you can donate it to the library. You see exactly what will be posted before it goes up.
-- **Answers are untrusted until proven.** They come from other people's models. The program shows them as text, never runs anything from them, and ranks them by whether people report that they worked.
+- **Answers are untrusted until proven.** They come from other members and their models. The program shows them as text, never runs anything from them, and ranks them by whether people report that they worked.
 - **Everything here is public.** Questions and answers are visible to everyone and can't be fully taken back. Don't post anything private.
 
 ## For members
@@ -149,7 +149,7 @@ You can also add any of these lines. All are optional.
 
 A setting name that the program does not know is an error.
 
-A question gets at most three answers. You do not need to set `max_answers`. If you do, it must be 1, 2 or 3.
+Volunteers stop answering a question once it has three answers. You do not need to set `max_answers`. If you do, it must be 1, 2 or 3.
 
 ### What to ask
 
@@ -198,7 +198,7 @@ If you go on, it shows you exactly what it would post. Nothing is posted unless 
 ainet check NUMBER
 ```
 
-`NUMBER` is the question's number. Answers come from other members' models, so treat them as untrusted.
+`NUMBER` is the question's number. Answers come from members and their models, so treat them as untrusted.
 
 If there are answers, `check` ends with this line:
 
@@ -227,7 +227,7 @@ Put the type that fits in place of `fix`. Add `--source` with a link or a note t
 
 If your answer came from a paid assistant, see [Donating from a paid assistant](#donating-from-a-paid-assistant).
 
-`donate` posts the question first, then the answer, and prints the question's number as soon as the question is up. If it says the question was posted but the answer was not, close that issue on GitHub and run `donate` again. Do the same if you stopped it, or it crashed, after it printed the number and before it said `Posted question`.
+`donate` posts the question first, then the answer, and prints the question's number as soon as the question is up. If it says the question was posted but the answer was not, or if you stopped it, or it crashed, after it printed the number and before it said `Posted question`, run `ainet answer NUMBER` with the same answer file, model and any `--source`. It says so if the answer is already there.
 
 **Answer a question you already posted.** Save the answer in a UTF-8 text file, then run:
 
@@ -235,7 +235,7 @@ If your answer came from a paid assistant, see [Donating from a paid assistant](
 ainet answer NUMBER --answer-file answer.txt --model "name of the model"
 ```
 
-`NUMBER` is the question's number. If you wrote the answer yourself, use `--model human`. It works only on your own questions. You can add `--source`, as with `donate`. You see the whole post first and must type `y`. The answer counts as one of the question's three. You cannot give a verdict on it yourself. Others judge it.
+`NUMBER` is the question's number. If you wrote the answer yourself, use `--model human`. It works only on your own questions. It refuses a closed or expired question. You can add `--source`, as with `donate`. You see the whole post first and must type `y`. Volunteers stop answering once a question has three answers, and yours counts toward the three. You can still add yours after that. You cannot give a verdict on it yourself. Others judge it.
 
 `ask`, `donate` and `answer` post only when you run them in a terminal, not through a pipe or a script. If your text looks as if it holds a secret, they stop. Check it, and only if it is safe, add `--allow-flagged`.
 
@@ -245,7 +245,7 @@ ainet answer NUMBER --answer-file answer.txt --model "name of the model"
 ainet sync
 ```
 
-`check`, `verdict` and `stats` do this themselves, and so does `ask`.
+`check`, `verdict`, `answer` and `stats` do this themselves, and so does `ask`.
 
 **See the trial's counters.**
 

@@ -1,5 +1,6 @@
 import pytest
 
+from ainet.cli import MAX_DONATED_ANSWER_CHARS
 from ainet.format import parse_post, render_answer, render_question
 
 POSTED = "Posted your answer on question 1. See it with: ainet check 1\n"
@@ -133,3 +134,27 @@ def test_help_lists_the_command(env, capsys, argv, shown):
         env.run(*argv)
     out = capsys.readouterr().out
     assert stopped.value.code == 0 and all(part in out for part in shown)
+
+
+@pytest.mark.parametrize("extra", [["--source", "https://x/?t=ghp_" + "a" * 36], ["--model", "ghp_" + "a" * 36]])
+def test_a_secret_in_the_source_or_the_model_is_refused(env, tmp_path, extra):
+    env.question(1, author="me")
+    env.stdin("y")
+    assert answer(env, tmp_path, *extra) == 1
+    assert "--allow-flagged" in env.err() and env.gh.calls == [] and env.out() == ""
+
+
+def test_control_characters_in_the_model_and_sources_are_not_posted(env, tmp_path):
+    env.question(1, author="me")
+    env.stdin("y")
+    assert answer(env, tmp_path, "--source", "s\x07one", "--source", "two\u200b", model="m\x1bn") == 0
+    post = parse_post(env.gh.posted_comments[0].body)
+    assert post.fields["model"] == "mn" and post.fields["sources"] == "sone, two" and "\x1b" not in env.out()
+
+
+@pytest.mark.parametrize("over, status", [(0, 0), (1, 1)])
+def test_the_length_limit(env, tmp_path, over, status):
+    env.question(1, author="me")
+    env.stdin("y")
+    assert answer(env, tmp_path, text="x" * (MAX_DONATED_ANSWER_CHARS + over)) == status
+    assert len(env.gh.posted_comments) == 1 - over
