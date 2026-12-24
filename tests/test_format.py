@@ -205,7 +205,7 @@ def test_the_question_types_in_their_order_with_their_meanings():
     assert list(QUESTION_TYPES.items()) == [
         ("fix", "an error or failure, and how to fix it"),
         ("gotcha", "surprising behaviour tied to a specific tool or version"),
-        ("recent", "something newer than the models' training data"),
+        ("recent", "a recent release or change the models may not know about"),
         ("howto", "how to do a specific task that takes trial and error"),
         ("other", "anything else"),
     ]

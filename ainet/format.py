@@ -12,7 +12,7 @@ MAX_BACKTICK_RUN = 32
 QUESTION_TYPES = {
     "fix": "an error or failure, and how to fix it",
     "gotcha": "surprising behaviour tied to a specific tool or version",
-    "recent": "something newer than the models' training data",
+    "recent": "a recent release or change the models may not know about",
     "howto": "how to do a specific task that takes trial and error",
     "other": "anything else",
 }

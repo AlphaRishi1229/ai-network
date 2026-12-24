@@ -6,6 +6,8 @@ from dataclasses import astuple, dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
+from ainet.format import QUESTION_TYPES
+
 
 @dataclass(frozen=True)
 class Question:
@@ -60,7 +62,9 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 
 def _question(row: tuple) -> Question:
     q = Question(*row)
-    return replace(q, closed=bool(q.closed), donated=bool(q.donated))
+    # Only sync writes types, and it checks them; this keeps a stray value in the file off the screen and in the counts.
+    qtype = q.qtype if q.qtype in QUESTION_TYPES else "other"
+    return replace(q, closed=bool(q.closed), donated=bool(q.donated), qtype=qtype)
 
 
 def _answer(row: tuple) -> Answer:

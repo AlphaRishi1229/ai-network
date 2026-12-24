@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from dataclasses import replace
 
@@ -195,6 +196,7 @@ def test_a_library_made_before_types_still_opens_and_reads_other(tmp_path):
     assert [q.qtype for q in store.questions()] == ["other", "fix"]
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file permissions")
 def test_an_old_library_that_cannot_be_upgraded_is_an_error_not_a_silent_pass(tmp_path):
     path = tmp_path / "library.db"
     Store(path).db.close()
@@ -209,3 +211,12 @@ def test_an_old_library_that_cannot_be_upgraded_is_an_error_not_a_silent_pass(tm
             Store(path)
     finally:
         tmp_path.chmod(0o755)
+
+
+@pytest.mark.parametrize("stray", ["bug", "Fix", None, "\x1b[31mfix"])
+def test_a_type_in_the_file_that_is_not_a_known_one_reads_as_other(store, stray):
+    add_q(store, 1, qtype="fix")
+    with store.db:
+        store.db.execute("UPDATE questions SET qtype = ?", (stray,))
+    assert store.question(1).qtype == "other"
+    assert [q.qtype for q in store.questions()] == ["other"]
