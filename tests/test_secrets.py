@@ -1,0 +1,61 @@
+import time
+
+import pytest
+
+from ainet.secrets import find_secrets
+
+
+@pytest.mark.parametrize("text,name", [
+    ("key sk-" + "a"*30, "api-key"), ("sk-proj-Ab_1-" + "a"*20, "api-key"),
+    ("ghp_" + "a"*36, "github-token"), ("gho_" + "a"*36, "github-token"), ("github_pat_" + "a"*30, "github-token"),
+    ("ghu_" + "a"*36, "github-token"), ("ghs_" + "a"*36, "github-token"), ("ghr_" + "a"*36, "github-token"),
+    ("AKIA" + "A"*16, "aws-access-key"), ("-----BEGIN RSA PRIVATE KEY-----", "private-key"),
+    ("-----BEGIN PRIVATE KEY-----", "private-key"),
+    ("password = hunter2hunter2", "assignment"), ("OPENAI_API_KEY=abcdefgh12345678", "assignment"),
+    ("DB_PASSWORD: s3cretvalue99", "assignment"), ('{"password": "hunter2hunter2"}', "assignment"),
+    ('API_KEY = "9f8e7d6c5b4a3210"', "assignment"),
+    ("client_secret: 'Zx9+Qm4/Lp2=Rt7_vB'", "assignment"),
+    ("export GITLAB_TOKEN=glpat-A1b2C3d4E5f6G7h8", "assignment"),
+    ("MYSQL_PASSWD=pa55word_prod", "assignment"),
+    ('"ApiKey": "AIzaSyD4x9Qk2Lm8Nn3Pp5Rr7"', "assignment"),
+    ("x-api-key: 4f9a1c2e8b7d6a05", "assignment"),
+    ("secret_key_v2_prod=abcd1234", "assignment"),
+    # an earlier name must not swallow the assignment that follows it
+    ("token=mysecretpassword: abc12345xyz", "assignment"),
+    ("password=" + "a1"*300, "assignment"),
+])
+def test_patterns(text, name): assert name in find_secrets(text)
+
+
+@pytest.mark.parametrize("text", [
+    "What is the colour of an apple? The token limit is 4096.",
+    'token = response.json()["access_token"]', 'api_key = os.environ["KEY"]',
+    "tokens = tokenizer.tokenize(text)", "password: <your-password>", "max_tokens = 12345678",
+    "token = get_token2(user)", "secret = settings.SECRET_KEY",
+    "password = getpass.getpass()", "token = tokens_v2[0]", "api_key: Optional[str] = None",
+    "secret = load_secret_v2(path)", "if token_count == 0:", "password = password_field",
+    # one short of each minimum
+    "sk-" + "a"*19, "ghp_" + "a"*35, "github_pat_" + "a"*19, "AKIA" + "A"*15, "password = abc1234",
+    "-----BEGIN PUBLIC KEY-----",
+])
+def test_ordinary_text_and_code_are_not_flagged(text): assert find_secrets(text) == []
+
+
+def test_names_come_once_each_in_a_fixed_order():
+    text = "\n".join([
+        "password = hunter2hunter2", "-----BEGIN EC PRIVATE KEY-----", "AKIA" + "A"*16,
+        "ghp_" + "a"*36, "sk-" + "a"*30,
+    ])
+    assert find_secrets(text + "\n" + text) == [
+        "api-key", "github-token", "aws-access-key", "private-key", "assignment"]
+
+
+@pytest.mark.parametrize("text", [
+    "a"*200_000, "-"*200_000, "="*200_000, " "*200_000,
+    # not single characters, but these are what make a naive pattern quadratic
+    "token"*40_000, "token="*33_000 + ".", "token" + " "*200_000, "-----BEGIN " + "A"*200_000,
+], ids=["a", "dash", "equals", "space", "names", "assignments", "gap", "begin"])
+def test_long_input_is_fast(text):
+    start = time.perf_counter()
+    find_secrets(text)
+    assert time.perf_counter() - start < 1
