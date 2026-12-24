@@ -2,12 +2,16 @@
 
 import copy
 import hashlib
+import io
+import json
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
+from ainet.cli import main
 from ainet.config import Config
-from ainet.format import parse_post, title_for
+from ainet.format import parse_post, render_answer, render_question, title_for
 from ainet.gh import REACTIONS, GitHubError
 from ainet.store import Answer, Question, Reaction, Store
 
@@ -237,3 +241,100 @@ class FakePost:
 @pytest.fixture
 def fake_post():
     return FakePost()
+
+
+def _ago(hours=0, minutes=0):
+    moment = datetime.fromisoformat(NOW) - timedelta(hours=hours, minutes=minutes)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class Stdin(io.StringIO):
+    def __init__(self, text, tty):
+        super().__init__(text)
+        self.tty = tty
+
+    def isatty(self):
+        return self.tty
+
+
+class Env:
+    """`cli.main` wired to the fakes. Helpers write to the FakeGitHub, because `sync` removes what it does not list."""
+
+    def __init__(self, gh, store, cfg, post):
+        self.gh, self.store, self.cfg, self.post = gh, store, cfg, post
+        self.now = NOW
+        self._out, self._err = io.StringIO(), io.StringIO()
+        self._skip, self._skip_votes = set(), set()
+        self.stdin()
+
+    def stdin(self, *lines, tty=True):
+        """Set what the following runs read, and return that stream."""
+        self._stdin = Stdin("".join(line + "\n" for line in lines), tty)
+        return self._stdin
+
+    def run(self, *argv):
+        self._out, self._err = io.StringIO(), io.StringIO()
+        return main(
+            list(argv), gh=self.gh, store=self.store, cfg=self.cfg, post=self.post,
+            stdin=self._stdin, stdout=self._out, stderr=self._err, now=self.now,
+        )
+
+    def out(self):
+        return self._out.getvalue()
+
+    def err(self):
+        return self._err.getvalue()
+
+    def asks(self):
+        log = self.cfg.asks_log
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+    def question(
+        self, number, author="ann", text=None, answers=0, answer_authors=None, answer_texts=None,
+        age_hours=1, donated=False, state="open",
+    ):
+        text = f"question {number}" if text is None else text
+        body = render_question(text, donated=donated)
+        self.gh.add_issue(number, author, body, created_at=_ago(hours=age_hours), state=state)
+        if answer_authors is None:
+            answer_authors = ["bob", "cat", "dan"][:answers]
+        for position, who in enumerate(answer_authors, 1):
+            reply = (answer_texts or {}).get(who, f"answer by {who}")
+            self.gh.add_comment(
+                number, number * 100 + position, who, render_answer(reply, "m", [], donated),
+                created_at=_ago(hours=age_hours, minutes=-position),
+            )
+
+    def _answer(self, number, author):
+        return next(
+            c for c in self.gh.comments.values()
+            if c["issue_url"].endswith(f"/issues/{number}") and c["user"] == {"login": author}
+        )
+
+    def comment_id(self, number, author):
+        return self._answer(number, author)["id"]
+
+    def answer_text(self, number, author):
+        return parse_post(self._answer(number, author)["body"]).text
+
+    def library_entry(self, question_text, answer_text, number, author="ann", answer_author="bob"):
+        self.question(
+            number, author=author, text=question_text, answer_authors=[answer_author],
+            answer_texts={answer_author: answer_text}, age_hours=48,
+        )
+
+    def vector_of(self, number):
+        return FakePost.vector(parse_post(self.gh.issues[number]["body"]).text)
+
+    @property
+    def args(self):
+        """Keyword arguments for `serve_once`. The skip sets are the same ones on every read."""
+        return {
+            "gh": self.gh, "store": self.store, "cfg": self.cfg, "post": self.post, "now": self.now,
+            "skip": self._skip, "skip_votes": self._skip_votes,
+        }
+
+
+@pytest.fixture
+def env(fake_gh, store, cfg, fake_post):
+    return Env(fake_gh, store, cfg, fake_post)

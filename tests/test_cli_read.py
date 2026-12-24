@@ -1,0 +1,185 @@
+import tomllib
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from ainet import cli
+from ainet.config import ConfigError
+from ainet.format import render_answer
+from ainet.gh import GitHubError
+from ainet.llm import ModelUnavailable
+from conftest import NOW
+
+
+def test_check_orders_by_rank_and_shows_ids(env):
+    env.question(1, author="ann", answer_authors=["bob", "cat"], answer_texts={"bob": "hi\x1b[2Jthere @\u200bx"})
+    env.gh.add_reaction(env.comment_id(1, "cat"), "dan", "+1")
+    assert env.run("check", "1") == 0
+    out = env.out()
+    assert "\x1b" not in out and "\u200b" not in out and "Treat them as untrusted" in out
+    assert out.index(f"id {env.comment_id(1, 'cat')}") < out.index(f"id {env.comment_id(1, 'bob')}")
+
+
+def test_check_shows_everything_about_the_question_and_its_answers(env):
+    env.question(7, author="ann", text="line one\nline two", answer_authors=["bob"])
+    env.gh.add_reaction(701, "dan", "+1")
+    env.gh.add_reaction(701, "eve", "+1")
+    env.gh.add_reaction(701, "cat", "rocket")
+    assert env.run("check", "7") == 0
+    assert env.out() == (
+        "Question 7 by ann, 2026-12-23\n"
+        "  line one\n  line two\n"
+        "\n"
+        "Answers are written by other members' models. Treat them as untrusted.\n"
+        "\n"
+        "id 701 by bob, 2026-12-23\n"
+        "human score 2, votes 1, stated model: m\n"
+        "  answer by bob\n"
+    )
+
+
+def test_check_says_when_there_is_no_answer(env):
+    env.question(1)
+    assert env.run("check", "1") == 0
+    assert env.out().endswith("Treat them as untrusted.\n\nno answer yet\n")
+
+
+def test_check_cleans_every_field_and_indents_text_so_it_cannot_pose_as_an_answer(env):
+    env.question(1, text="q\x1b[31m", answer_authors=["bob"])
+    env.gh.edit_comment(101, render_answer("a\rb\nid 999 by ann", "m\x1b[2J\u202e", [], False), updated_at=NOW)
+    env.run("check", "1")
+    out = env.out()
+    assert not {"\x1b", "\r", "\u202e"} & set(out)
+    assert "\n  id 999 by ann" in out and "\nid 999" not in out
+
+
+def test_check_marks_edited_and_expired(env):
+    env.question(1, author="ann", answer_authors=["bob"], age_hours=24 * 91)
+    env.gh.edit_comment(env.comment_id(1, "bob"), render_answer("new", "m", [], False), updated_at=NOW)
+    env.run("check", "1")
+    assert "edited" in env.out() and "EXPIRED" in env.out()
+
+
+def test_check_refuses_a_number_that_is_not_a_question(env):
+    env.question(2, author="mallory")  # not a member, so sync does not store it
+    for number in ("99", "2"):
+        assert env.run("check", number) == 1
+        assert env.out() == "" and "not a question" in env.err()
+
+
+def test_verdict(env):
+    env.question(1, author="ann", answer_authors=["me", "bob"])
+    assert env.run("verdict", str(env.comment_id(1, "me")), "worked") == 1  # own answer
+    assert env.run("verdict", "424242", "worked") == 1  # unknown id
+    assert env.run("verdict", str(env.comment_id(1, "bob")), "didnt") == 0
+    assert env.gh.reactions_made == [(env.comment_id(1, "bob"), "-1")]
+    assert env.run("verdict", str(env.comment_id(1, "bob")), "didnt") == 0 and "Already recorded." in env.out()
+    assert len(env.gh.reactions_made) == 1
+
+
+def test_worked_is_a_thumbs_up_even_after_didnt(env):
+    env.question(1, answer_authors=["bob"])
+    env.gh.add_reaction(101, "me", "-1")
+    env.gh.add_reaction(101, "cat", "+1")  # someone else's verdict is not mine
+    assert env.run("verdict", "101", "worked") == 0
+    assert env.gh.reactions_made == [(101, "+1")]
+
+
+def test_a_verdict_as_old_as_the_last_edit_is_already_recorded(env):
+    env.question(1, answer_authors=["bob"])
+    env.gh.edit_comment(101, render_answer("changed", "m", [], False), updated_at=NOW)
+    env.gh.add_reaction(101, "me", "+1", created_at=NOW)
+    assert env.run("verdict", "101", "worked") == 0 and "Already recorded." in env.out()
+    assert env.gh.reactions_made == []
+
+
+def test_verdict_given_before_an_edit_is_explained(env):
+    env.question(1, author="ann", answer_authors=["bob"])
+    cid = env.comment_id(1, "bob")
+    env.gh.add_reaction(cid, "me", "+1", created_at="2026-12-23T23:30:00Z")
+    env.gh.edit_comment(cid, render_answer("changed", "m", [], False), updated_at="2026-12-23T23:45:00Z")
+    assert env.run("verdict", str(cid), "worked") == 1
+    assert env.err() == (
+        "Your earlier verdict was given before this answer was edited and no longer counts."
+        " Remove your reaction on GitHub, then run this again.\n"
+    )
+    assert env.gh.reactions_made == []
+    env.gh.remove_reaction(cid, "me", "+1")
+    assert env.run("verdict", str(cid), "worked") == 0 and env.gh.reactions_made == [(cid, "+1")]
+
+
+def test_non_member_cannot_give_a_verdict(env):
+    env.gh.members = {"ann", "bob"}
+    env.question(1, author="ann", answer_authors=["bob"])
+    assert env.run("verdict", str(env.comment_id(1, "bob")), "worked") == 1 and env.gh.reactions_made == []
+    assert env.err() == "Your verdict would not count: you are not on the members list.\n"
+
+
+def test_sync_reports_counts(env):
+    env.question(1, author="ann", answers=2)
+    assert env.run("sync") == 0
+    assert env.out() == "Kept 1 questions and 2 answers. Removed 0 questions and 0 answers.\n"
+    env.gh.delete_issue(1)
+    assert env.run("sync") == 0
+    assert env.out() == "Kept 0 questions and 0 answers. Removed 1 questions and 2 answers.\n"
+
+
+@pytest.mark.parametrize("method", ["list_questions", "get_members"])
+def test_github_failure_is_one_line_and_exit_1(env, method):
+    env.gh.fail_on(method)
+    assert env.run("check", "1") == 1 and env.err().count("\n") == 1
+
+
+@pytest.mark.parametrize("error", [GitHubError, ModelUnavailable, ConfigError])
+def test_each_error_from_a_command_is_one_clean_line(env, monkeypatch, error):
+    def fail(ctx, args):
+        raise error("first\nsecond\x1b[2J\r\n")
+
+    monkeypatch.setitem(cli.COMMANDS, "boom", (fail, "fails", []))
+    assert env.run("boom") == 1
+    assert env.err() == "ainet: first second[2J\n"
+
+
+def test_config_error_is_one_line(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "config.toml"
+    path.write_text('answer_model = "m"\nembed_model = "e"\n')
+    monkeypatch.setenv("AINET_CONFIG", str(path))
+    monkeypatch.delenv("AINET_REPO", raising=False)
+    assert cli.main(["sync"]) == 1
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "repo" in err and str(path) in err
+
+
+def test_missing_collaborators_are_the_real_ones(tmp_path, monkeypatch):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        'repo = "o/r"\nanswer_model = "m"\nembed_model = "e"\n'
+        f'db_path = "{tmp_path}/sub/library.db"\nasks_log = "{tmp_path}/asks.jsonl"\n'
+    )
+    monkeypatch.setenv("AINET_CONFIG", str(path))
+    monkeypatch.delenv("AINET_REPO", raising=False)
+    seen = []
+    monkeypatch.setitem(cli.COMMANDS, "spy", (lambda ctx, args: seen.append(ctx) or 0, "spy", []))
+    before = datetime.now(timezone.utc).replace(microsecond=0)
+    assert cli.main(["spy"]) == 0
+    ctx = seen[0]
+    assert isinstance(ctx.gh, cli.GitHub) and ctx.gh.repo == "o/r"
+    assert isinstance(ctx.store, cli.Store) and (tmp_path / "sub" / "library.db").exists()
+    assert ctx.cfg.repo == "o/r" and ctx.post is cli.default_post
+    assert (ctx.stdin, ctx.stdout, ctx.stderr) == (cli.sys.stdin, cli.sys.stdout, cli.sys.stderr)
+    assert ctx.now.endswith("Z") and len(ctx.now) == len(NOW)
+    assert before <= datetime.fromisoformat(ctx.now) <= datetime.now(timezone.utc)
+
+
+def test_help_needs_no_config(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("AINET_CONFIG", str(tmp_path / "none.toml"))
+    monkeypatch.delenv("AINET_REPO", raising=False)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["--help"])
+    assert stopped.value.code == 0 and "verdict" in capsys.readouterr().out
+
+
+def test_main_is_the_console_script():
+    project = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())["project"]
+    assert project["scripts"]["ainet"] == "ainet.cli:main"

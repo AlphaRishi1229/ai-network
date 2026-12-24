@@ -1,0 +1,74 @@
+"""The `env` helpers that later command tasks rely on."""
+
+from ainet.format import parse_post
+from ainet.sync import sync
+from conftest import NOW, FakePost
+
+
+def test_env_stdin_is_a_terminal_with_nothing_typed_by_default(env):
+    assert env._stdin.isatty() and env._stdin.read() == ""
+
+
+def test_env_stdin_holds_the_typed_lines(env):
+    stream = env.stdin("y", "two", tty=False)
+    assert stream is env._stdin and not stream.isatty()
+    assert stream.readline() == "y\n" and stream.read() == "two\n"
+
+
+def test_env_run_keeps_only_the_latest_output(env):
+    env.question(1)
+    env.run("check", "1")
+    assert env.run("check", "99") == 1
+    assert env.out() == "" and "99" in env.err()
+
+
+def test_env_asks_parses_the_log(env):
+    assert env.asks() == []
+    env.cfg.asks_log.write_text('{"number": 1}\n{"number": 2}\n')
+    assert env.asks() == [{"number": 1}, {"number": 2}]
+
+
+def test_env_question_writes_only_to_github(env):
+    env.question(2, answers=3, age_hours=5)
+    assert env.store.questions() == [] and env.gh.issues[2]["created_at"] == "2026-12-23T19:00:00Z"
+    sync(env.gh, env.store, NOW)
+    assert env.store.question(2).text == "question 2"
+    assert [(a.comment_id, a.author, a.created_at, a.text) for a in env.store.answers(2)] == [
+        (201, "bob", "2026-12-23T19:01:00Z", "answer by bob"),
+        (202, "cat", "2026-12-23T19:02:00Z", "answer by cat"),
+        (203, "dan", "2026-12-23T19:03:00Z", "answer by dan"),
+    ]
+
+
+def test_env_question_donated_marks_question_and_answers(env):
+    env.question(1, author="cat", answer_authors=["bob"], donated=True, state="closed")
+    sync(env.gh, env.store, NOW)
+    question = env.store.question(1)
+    assert question.donated and question.closed and question.author == "cat"
+    assert env.store.answer(101).donated
+
+
+def test_env_comment_id_and_answer_text(env):
+    env.question(3, answer_authors=["cat", "bob"], answer_texts={"bob": "mine"})
+    assert env.comment_id(3, "bob") == 302 and env.answer_text(3, "bob") == "mine"
+    assert env.answer_text(3, "cat") == "answer by cat"
+
+
+def test_env_library_entry_is_an_answered_question_two_days_old(env):
+    env.library_entry("how?", "like so", 4, author="cat", answer_author="dan")
+    assert env.gh.issues[4]["created_at"] == "2026-12-22T00:00:00Z"
+    assert env.gh.issues[4]["user"] == {"login": "cat"}
+    assert parse_post(env.gh.issues[4]["body"]).text == "how?" and env.answer_text(4, "dan") == "like so"
+
+
+def test_env_vector_of_is_the_vector_of_the_question_text(env):
+    env.question(1, text="why?")
+    assert env.vector_of(1) == FakePost.vector("why?")
+
+
+def test_env_args_are_for_serve_once_and_keep_their_skip_sets(env):
+    args = env.args
+    assert set(args) == {"gh", "store", "cfg", "post", "now", "skip", "skip_votes"}
+    assert args["gh"] is env.gh and args["now"] == NOW
+    args["skip"].add(1)
+    assert env.args["skip"] == {1} and env.args["skip_votes"] == set()
