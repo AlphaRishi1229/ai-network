@@ -80,31 +80,68 @@ def test_index_missing_skips_empty_text(store, cfg, fake_post):
     assert index_missing(store, cfg, post=fake_post) == 1 and len(fake_post.calls) == 1
 
 
-def failing_for(fake_post, text, exc):
+def failing_for(fake_post, exc, *texts):
+    """fake_post, except that embedding any of `texts` raises `exc`. Also returns every text it was sent."""
+    sent = []
+
     def post(url, payload, timeout):
-        if payload["input"] == text:
+        sent.append(payload["input"])
+        if payload["input"] in texts:
             raise exc
         return fake_post(url, payload, timeout)
 
-    return post
+    return post, sent
+
+
+def server_error():
+    return urllib.error.HTTPError("u", 500, "Server Error", {}, None)
+
+
+def add_abc(store):
+    for n, text in enumerate("abc", start=1):
+        add_q(store, n, text=text)
 
 
 def test_index_missing_keeps_what_was_embedded_before_a_failure(store, cfg, fake_post):
-    add_q(store, 1, text="a")
-    add_q(store, 2, text="b")
+    add_abc(store)
+    post, _ = failing_for(fake_post, ConnectionRefusedError(), "b")
     failed = set()
     with pytest.raises(ModelUnavailable):
-        index_missing(store, cfg, post=failing_for(fake_post, "b", ConnectionRefusedError()), failed=failed)
+        index_missing(store, cfg, post=post, failed=failed)
     assert list(store.embeddings(cfg.embed_model)) == [1] and failed == set()
 
 
 @pytest.mark.parametrize("failed", [None, set()])
-def test_index_missing_carries_on_past_a_text_the_server_cannot_embed(store, cfg, fake_post, failed):
-    for n, text in enumerate("abc", start=1):
-        add_q(store, n, text=text)
-    error = urllib.error.HTTPError("u", 500, "Server Error", {}, None)
-    assert index_missing(store, cfg, post=failing_for(fake_post, "b", error), failed=failed) == 2
+def test_a_bad_question_after_a_good_one_needs_no_probe(store, cfg, fake_post, failed):
+    add_abc(store)
+    post, sent = failing_for(fake_post, server_error(), "b")
+    assert index_missing(store, cfg, post=post, failed=failed) == 2 and sent == ["a", "b", "c"]
     assert list(store.embeddings(cfg.embed_model)) == [1, 3] and failed in (None, {2})
+
+
+@pytest.mark.parametrize("failed", [None, set()])
+def test_a_bad_first_question_is_told_from_a_broken_server_by_one_probe(store, cfg, fake_post, failed):
+    add_abc(store)
+    post, sent = failing_for(fake_post, server_error(), "a", "b")
+    assert index_missing(store, cfg, post=post, failed=failed) == 1
+    assert sent == ["a", "ainet probe", "b", "c"] and failed in (None, {1, 2})
+    assert list(store.embeddings(cfg.embed_model)) == [3]
+
+
+@pytest.mark.parametrize("probe_error", [server_error(), ConnectionRefusedError()])
+def test_when_the_probe_fails_too_the_server_is_the_problem(store, cfg, fake_post, probe_error):
+    add_abc(store)
+    sent = []
+
+    def post(url, payload, timeout):
+        sent.append(payload["input"])
+        raise probe_error if payload["input"] == "ainet probe" else server_error()
+
+    failed = set()
+    with pytest.raises(ModelUnavailable) as caught:
+        index_missing(store, cfg, post=post, failed=failed)
+    assert caught.value.__cause__ is probe_error
+    assert failed == set() and sent == ["a", "ainet probe"]
 
 
 def test_index_missing_does_not_try_the_failed_ones(store, cfg, fake_post):

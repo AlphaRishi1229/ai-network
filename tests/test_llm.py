@@ -44,21 +44,22 @@ def test_embed_payload_is_exact(fake_post, cfg):
 
 
 @pytest.mark.parametrize("call,model", [(generate, "m"), (embed, "e")])
-@pytest.mark.parametrize("exc,needle,per_input", [
-    (ConnectionRefusedError(), "127.0.0.1:11434.*start Ollama", False),
-    (TimeoutError(), "start Ollama", False),
-    (urllib.error.URLError("down"), "start Ollama", False),
-    (http.client.RemoteDisconnected("gone"), "start Ollama", False),
-    (urllib.error.HTTPError("u", 404, "Not Found", {}, None), "ollama pull {model}", False),
-    (urllib.error.HTTPError("u", 400, "Bad Request", {}, None), "400", True),
-    (urllib.error.HTTPError("u", 500, "Server Error", {}, None), "500", True),
-    (http.client.IncompleteRead(b""), "unexpected reply", True),
-    (json.JSONDecodeError("no", "<html>", 0), "unexpected reply", True),
+@pytest.mark.parametrize("exc,needle,kind", [
+    (ConnectionRefusedError(), "127.0.0.1:11434.*start Ollama", "unreachable"),
+    (urllib.error.URLError("down"), "start Ollama", "unreachable"),
+    (http.client.RemoteDisconnected("gone"), "start Ollama", "unreachable"),
+    (TimeoutError(), "start Ollama", "timeout"),
+    (urllib.error.URLError(TimeoutError()), "start Ollama", "timeout"),
+    (urllib.error.HTTPError("u", 404, "Not Found", {}, None), "ollama pull {model}", "missing-model"),
+    (urllib.error.HTTPError("u", 400, "Bad Request", {}, None), "400", "http"),
+    (urllib.error.HTTPError("u", 500, "Server Error", {}, None), "500", "http"),
+    (http.client.IncompleteRead(b""), "unexpected reply", "malformed"),
+    (json.JSONDecodeError("no", "<html>", 0), "unexpected reply", "malformed"),
 ])
-def test_every_transport_failure_is_model_unavailable(cfg, call, model, exc, needle, per_input):
+def test_every_transport_failure_is_model_unavailable(cfg, call, model, exc, needle, kind):
     with pytest.raises(ModelUnavailable, match=needle.format(model=model)) as caught:
         call("p", cfg, post=raising(exc))
-    assert caught.value.per_input is per_input
+    assert caught.value.kind == kind and caught.value.per_input is (kind in ("http", "malformed"))
 
 
 @pytest.mark.parametrize("reply", [
@@ -71,7 +72,7 @@ def test_malformed_replies_are_model_unavailable(cfg, fake_post, reply):
     for call in (generate, embed):
         with pytest.raises(ModelUnavailable, match="unexpected reply") as caught:
             call("p", cfg, post=fake_post)
-        assert caught.value.per_input
+        assert caught.value.kind == "malformed"
 
 
 def test_default_post_uses_no_proxy_and_follows_no_redirect(monkeypatch):

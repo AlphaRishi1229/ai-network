@@ -38,6 +38,11 @@ def _github_error(number: int, error: GitHubError) -> Action:
     return Action("error", number, clean_for_terminal(str(error)), github_error=True)
 
 
+def _set_aside(state: ServeState, known: set[int]) -> list[Action]:
+    """One report for each question that indexing has just given up on."""
+    return [Action("error", n, "could not be embedded; set aside") for n in sorted(state.unembeddable - known)]
+
+
 def _under_cap(state: ServeState, cfg: Config, author: str, now: str) -> bool:
     """Whether another generation may be spent on this author. Forgets the ones more than a day old."""
     cutoff = datetime.fromisoformat(now) - timedelta(days=1)
@@ -138,12 +143,13 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
     # Nobody sees a non-member's posts, and sync drops them, so every cycle would try the same questions again.
     if viewer not in members:
         return [Action("error", 0, "you are not on the members list")]
+    known = set(state.unembeddable)
     try:
         index_missing(store, cfg, post, state.unembeddable)
     except ModelUnavailable as e:
-        return [Action("error", 0, str(e))]
+        return [*_set_aside(state, known), Action("error", 0, str(e))]
 
-    actions = []
+    actions = _set_aside(state, known)
     for q in _eligible(store, cfg, viewer, now, state):
         if not _under_cap(state, cfg, q.author, now):  # used up by an earlier question in this cycle
             continue
@@ -152,6 +158,10 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
         try:
             reply = generate(prompt, cfg, post)
         except ModelUnavailable as e:
+            if e.kind in ("unreachable", "missing-model"):  # the server's trouble, not this question's
+                state.spent[q.author].pop()
+                actions.append(Action("error", 0, str(e)))
+                break
             _strike(state, q.number)
             actions.append(Action("error", q.number, str(e)))
             continue

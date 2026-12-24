@@ -1,5 +1,6 @@
 """One cycle of `serve`: which questions are answered, what the model is given and what is posted."""
 
+import json
 import urllib.error
 from dataclasses import replace
 
@@ -17,15 +18,19 @@ def answered(actions):
     return [a.question for a in actions if a.kind == "answered"]
 
 
-def failing_embed(env, text):
-    """env.post, except that embedding `text` gets an HTTP 500. Returns it and the texts it was asked to embed."""
+def server_error():
+    return urllib.error.HTTPError("u", 500, "Server Error", {}, None)
+
+
+def failing_embed(env, *texts):
+    """env.post, except that embedding any of `texts` gets an HTTP 500. Also returns the texts it was sent."""
     embedded = []
 
     def post(url, payload, timeout):
         if url.endswith("/api/embed"):
             embedded.append(payload["input"])
-            if payload["input"] == text:
-                raise urllib.error.HTTPError(url, 500, "Server Error", {}, None)
+            if payload["input"] in texts:
+                raise server_error()
         return env.post(url, payload, timeout)
 
     return post, embedded
@@ -281,7 +286,7 @@ def test_never_creates_a_question(env):
 def test_model_failure_on_one_question_does_not_stop_the_rest(env):
     env.question(1, author="ann")
     env.question(2, author="bob")
-    env.post.fail_generate_once(ModelUnavailable("timed out"))
+    env.post.fail_generate_once(ModelUnavailable("timed out", "timeout"))
     kinds = [(a.kind, a.question) for a in serve_once(**env.args)]
     assert ("error", 1) in kinds and ("answered", 2) in kinds and env.args["state"].skip == set()
 
@@ -293,15 +298,69 @@ def test_model_failure_while_indexing_ends_the_cycle(env):
     assert env.post.prompts == []
 
 
-def test_a_question_that_cannot_be_embedded_does_not_stop_the_others(env):
+@pytest.mark.parametrize("bad, good, probes", [(1, 2, 1), (2, 1, 0)])
+def test_a_question_that_cannot_be_embedded_is_set_aside_and_reported_once(env, bad, good, probes):
     env.question(1, author="ann")
     env.question(2, author="bob")
-    post, embedded = failing_embed(env, "question 2")
+    post, embedded = failing_embed(env, f"question {bad}")
     args = env.args | {"post": post}
-    assert serve_once(**args) == [Action("answered", 1, "")]
-    assert env.args["state"].unembeddable == {2} and len(env.post.prompts) == 1
+    assert serve_once(**args) == [Action("error", bad, "could not be embedded; set aside"), Action("answered", good, "")]
+    assert env.args["state"].unembeddable == {bad} and embedded.count("ainet probe") == probes
     del embedded[:]
     assert serve_once(**args) == [] and embedded == []
+
+
+def test_a_server_that_cannot_embed_anything_sets_nothing_aside(env):
+    env.question(1, author="ann")
+    env.question(2, author="bob")
+    post, _ = failing_embed(env, "question 1", "question 2", "ainet probe")
+    actions = serve_once(**(env.args | {"post": post}))
+    assert [(a.kind, a.question) for a in actions] == [("error", 0)] and "HTTP 500" in actions[0].detail
+    assert env.args["state"].unembeddable == set() and env.post.prompts == []
+    assert answered(serve_once(**env.args)) == [1, 2]
+
+
+def test_a_question_set_aside_before_the_server_dies_is_still_reported(env):
+    env.question(1, author="ann")
+    env.question(2, author="bob")
+    env.question(3, author="cat")
+    post, _ = failing_embed(env, "question 1")
+
+    def dies_at_the_third(url, payload, timeout):
+        if payload.get("input") == "question 3":
+            raise ConnectionRefusedError
+        return post(url, payload, timeout)
+
+    actions = serve_once(**(env.args | {"post": dies_at_the_third}))
+    assert [(a.kind, a.question) for a in actions] == [("error", 1), ("error", 0)]
+
+
+@pytest.mark.parametrize("failure", [
+    ConnectionRefusedError(), urllib.error.HTTPError("u", 404, "Not Found", {}, None),
+])
+def test_a_server_in_trouble_costs_no_question_a_strike_or_an_allowance(env, failure):
+    env.question(1, author="ann")
+    env.question(2, author="bob")
+    args = env.args | {"cfg": replace(env.cfg, daily_cap_per_asker=1)}
+    for _ in range(2):
+        env.post.fail_generate_once(failure)
+        actions = serve_once(**args)
+        assert [(a.kind, a.question) for a in actions] == [("error", 0)] and "model" in actions[0].detail
+    state = env.args["state"]
+    assert len(env.post.prompts) == 2  # each cycle stopped at its first failure
+    assert state.skip == set() and state.strikes == {} and not any(state.spent.values())
+    assert answered(serve_once(**args)) == [1, 2]
+
+
+@pytest.mark.parametrize("failure", [
+    TimeoutError(), server_error(), json.JSONDecodeError("no", "<html>", 0),
+])
+def test_a_failure_that_may_be_the_questions_strikes_it_and_carries_on(env, failure):
+    env.question(1, author="ann")
+    env.question(2, author="bob")
+    env.post.fail_generate_once(failure)
+    assert [(a.kind, a.question) for a in serve_once(**env.args)] == [("error", 1), ("answered", 2)]
+    assert env.args["state"].strikes == {1: 1} and len(env.args["state"].spent["ann"]) == 1
 
 
 def test_two_failed_generations_and_the_question_is_left_alone(env):
