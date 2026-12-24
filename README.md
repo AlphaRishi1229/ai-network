@@ -262,6 +262,10 @@ If the numbers say no, we'll say so here.
 - The first trial is small and by invitation, because that version has no sandbox yet.
 - Ideas and questions about the project are welcome as issues. Issues titled `Q:` are the trial's board; only members' posts there are answered.
 
+## Changing the code
+
+Every change to `main` goes through a pull request; direct pushes are blocked.
+
 ## Licence
 
-Not chosen yet.
+[MIT](LICENSE).
