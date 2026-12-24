@@ -205,6 +205,11 @@ class FakePost:
         self._generate_failure = None
         self._all_equal = False
         self._vote_reply = None
+        # What /api/tags lists.
+        self.models = [
+            {"name": "gemma4:12b", "capabilities": ["completion", "vision"]},
+            {"name": "embeddinggemma:latest", "capabilities": ["embedding"]},
+        ]
 
     @staticmethod
     def vector(text):
@@ -244,6 +249,11 @@ class FakePost:
 
     def __call__(self, url, payload, timeout):
         self.calls.append((url, payload, timeout))
+        if url.endswith("/api/tags"):
+            assert payload is None
+            if self._failures:
+                raise self._failures.pop(0)
+            return self._replies.pop(0) if self._replies else {"models": copy.deepcopy(self.models)}
         generating = url.endswith("/api/generate")
         assert generating or url.endswith("/api/embed"), url
         if generating:

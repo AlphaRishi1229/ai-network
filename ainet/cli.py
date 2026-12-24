@@ -4,9 +4,11 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import sqlite3
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -14,10 +16,12 @@ from pathlib import Path
 from typing import TextIO
 from unicodedata import east_asian_width
 
-from ainet.config import Config, ConfigError, load_config
+from ainet.config import (
+    DEFAULT_EMBED_MODEL, DEFAULT_REPO, Config, ConfigError, check_repo, config_path, is_cloud, load_config,
+)
 from ainet.format import QUESTION_TYPES, PostError, render_answer, render_question, title_for
 from ainet.gh import GitHub, GitHubError
-from ainet.llm import MAX_QUESTION_CHARS, ModelUnavailable, default_post, embed, generate
+from ainet.llm import MAX_QUESTION_CHARS, ModelUnavailable, default_post, embed, generate, list_models
 from ainet.rank import counted, rank, scores
 from ainet.search import index_missing, nearest
 from ainet.secrets import find_secrets
@@ -28,6 +32,19 @@ from ainet.sync import read_members, sync, unchanged
 from ainet.textsafe import clean_for_terminal, one_line, outgoing, safe_title
 
 MAX_DONATED_ANSWER_CHARS = 20_000
+
+# What `setup` says to do to move up a path. It never edits an existing file itself.
+_SEARCH_STEPS = (
+    f"  Install Ollama from https://ollama.com and start it, then run `ollama pull {DEFAULT_EMBED_MODEL}`.\n"
+    f'  Add this line to the file: embed_model = "{DEFAULT_EMBED_MODEL}"\n'
+    "  Run `ainet setup` again to check."
+)
+_ANSWER_STEPS = (
+    "  Run `ollama pull gemma4:12b` (the model the trial was tested with, about 8 GB), or pull another model that"
+    " writes text.\n"
+    '  Set this line in the file, with the name you pulled: answer_model = "gemma4:12b"\n'
+    "  Run `ainet setup` again to check."
+)
 
 
 @dataclass
@@ -196,6 +213,14 @@ def _ask_to_post(
     return _refuse(ctx, "Refusing to post: confirmation needs a terminal.")
 
 
+def _missing_models(ctx: Context, command: str, *keys: str) -> int | None:
+    """None if every model the command needs is set; otherwise say which is not, and the exit code."""
+    missing = [key for key in keys if not getattr(ctx.cfg, key)]
+    if not missing:
+        return None
+    return _refuse(ctx, f"`ainet {command}` needs {' and '.join(missing)} in your settings file. Run ainet setup.")
+
+
 def _sync(ctx: Context, args: argparse.Namespace) -> int:
     done = sync(ctx.gh, ctx.store)
     questions, answers = done.removed
@@ -335,6 +360,8 @@ def _index_what_can_be(ctx: Context) -> tuple[int, bool]:
 
 
 def _ask(ctx: Context, args: argparse.Namespace) -> int:
+    if (status := _missing_models(ctx, "ask", "embed_model")) is not None:
+        return status
     text = outgoing(args.text.strip())
     if not text.strip():
         return _refuse(ctx, "The question is blank.")
@@ -492,6 +519,8 @@ def _stats(ctx: Context, args: argparse.Namespace) -> int:
 
 
 def _serve(ctx: Context, args: argparse.Namespace) -> int:
+    if (status := _missing_models(ctx, "serve", "answer_model", "embed_model")) is not None:
+        return status
     viewer = ctx.gh.viewer()
     if viewer not in read_members(ctx.gh):
         return _refuse(ctx, "You are not on the members list, so your answers would not count.")
@@ -515,6 +544,238 @@ def _serve(ctx: Context, args: argparse.Namespace) -> int:
     return 0
 
 
+def settings_text(values: dict[str, str]) -> str:
+    """A settings file holding these values, one to a line."""
+    # A JSON string is a TOML basic string; escaping to ASCII would write surrogate pairs, which TOML refuses.
+    return "".join(f"{key} = {json.dumps(value, ensure_ascii=False)}\n" for key, value in values.items())
+
+
+def _is_plain(name: str) -> bool:
+    """Whether `setup` will offer, write or print in a command this model name: none a shell reads as more than text."""
+    return re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/_-]*", name) is not None
+
+
+def _is_embed_model(name: str, wanted: str) -> bool:
+    return name == wanted or name.startswith(wanted + ":")
+
+
+def _listed_as(names, model: str) -> str | None:
+    """The one of `names` Ollama would use for `model`, if any: it reads a name without a tag as `:latest`."""
+    return next((name for name in (model, f"{model}:latest") if name in names), None)
+
+
+def _typed(ctx: Context) -> str:
+    try:
+        return ctx.stdin.readline().strip()
+    except UnicodeDecodeError:
+        return ""  # not one of the choices
+
+
+def _installed_models(ctx: Context, cfg: Config) -> list[tuple[str, list | None]] | None:
+    """What Ollama has, or None after saying why it could not be asked."""
+    try:
+        return list_models(cfg, ctx.post)
+    except ModelUnavailable as e:
+        if e.kind == "unreachable":
+            problem = f"Ollama is not running at {cfg.ollama_url}. Install it from https://ollama.com and start it"
+        else:
+            problem = f"{one_line(e)}. Check Ollama"
+        _refuse(ctx, one_line(f"{problem}, then run `ainet setup` again."))  # the address is from the file
+        return None
+
+
+def _report_settings(ctx: Context, path: Path, cfg: Config) -> int:
+    """Say which path an existing settings file gives, and whether Ollama has its models. The file is only read.
+
+    Nothing here says that the path is ready: `_setup` says that last, when the members list is known too.
+    """
+    print(one_line(f"You already have a settings file: {path}"), file=ctx.stdout)
+    print("setup never changes it. To start over from an empty file, move it aside and run `ainet setup`.",
+          file=ctx.stdout)
+    if not cfg.embed_model:
+        if not cfg.answer_model:
+            print("It is path 3 (donate only): donate, check, verdict, sync and stats.", file=ctx.stdout)
+            print(f"To search as well:\n{_SEARCH_STEPS}", file=ctx.stdout)
+            return 0
+        print(
+            "It has answer_model but no embed_model: only donating (and reading) can be done with it.\n"
+            f"To use `ask` and `serve`:\n{_SEARCH_STEPS}",
+            file=ctx.stdout,
+        )
+        return 1
+    if cfg.answer_model:
+        print("It is path 1 (volunteer): answer, search and donate.", file=ctx.stdout)
+    else:
+        print("It is path 2 (search and donate): search and donate, no answering.", file=ctx.stdout)
+    models = _installed_models(ctx, cfg)
+    if models is None:
+        return 1
+    installed, status, cannot_write = dict(models), 0, False
+    for key, model, needed, kind in (
+        ("embed_model", cfg.embed_model, "embedding", f"the matching model, {DEFAULT_EMBED_MODEL}"),
+        ("answer_model", cfg.answer_model, "completion", "a model that writes text"),
+    ):
+        if not model:
+            continue
+        name = _listed_as(installed, model)
+        if not _is_plain(model):
+            result, status = "the name in the settings file is not a usable model name. Correct that line.", 1
+            model = key  # the name itself is not repeated
+        elif name is None:
+            result, status = f"missing. Run `ollama pull {model}`.", 1
+        elif installed[name] is not None and needed not in installed[name]:  # None: Ollama does not say
+            result, status = f"cannot be the {key}, which needs {kind}.", 1
+            cannot_write = key == "answer_model"
+        else:
+            result = "installed."
+        print(one_line(f"{model}: {result}"), file=ctx.stdout)
+    if cannot_write:
+        print(f"To answer:\n{_ANSWER_STEPS}", file=ctx.stdout)
+    elif not cfg.answer_model:
+        print(f"To answer as well:\n{_ANSWER_STEPS}", file=ctx.stdout)
+    return status
+
+
+def _new_settings(ctx: Context, path: Path, repo: str, listed: bool | None) -> int:
+    """Ask which path, check that Ollama has what it needs, and write the settings file."""
+    print(
+        "What do you want to do?\n"
+        "  1  Volunteer: everything. Needs the matching model (about 620 MB) and an answering model"
+        " (the trial's is about 8 GB).\n"
+        "  2  Search and donate: all but answering. Needs the matching model (about 620 MB).\n"
+        "  3  Donate only: donate answers you already have. Needs no model.\n"
+        "Type 1, 2 or 3:",
+        end=" ", file=ctx.stdout, flush=True,
+    )
+    choice = _typed(ctx)
+    if choice not in ("1", "2", "3"):
+        return _refuse(ctx, "Nothing was written.")
+    values = {"repo": repo}
+    if choice != "3":
+        models = _installed_models(ctx, Config(repo))  # there is no file yet, so the server is at its usual address
+        if models is None:
+            return 1
+        matching = [
+            name for name, capabilities in models
+            if _is_plain(name) and not is_cloud(name) and _is_embed_model(name, DEFAULT_EMBED_MODEL)
+            and (capabilities is None or "embedding" in capabilities)
+        ]
+        if not matching:
+            return _refuse(
+                ctx, f"The matching model is missing. Run `ollama pull {DEFAULT_EMBED_MODEL}`, then `ainet setup` again."
+            )
+        # A copy with another tag is written by its full name: the bare name would mean `:latest`, which is not there.
+        values["embed_model"] = DEFAULT_EMBED_MODEL if _listed_as(matching, DEFAULT_EMBED_MODEL) else matching[0]
+    if choice == "1":
+        answerers = [
+            name for name, capabilities in models
+            if _is_plain(name) and not is_cloud(name) and not _is_embed_model(name, DEFAULT_EMBED_MODEL)
+            and (capabilities is None or "completion" in capabilities)
+        ]
+        if not answerers:
+            return _refuse(
+                ctx,
+                "No model here can answer questions. Run `ollama pull gemma4:12b` (the model the trial was tested"
+                " with, about 8 GB), or pull another, then run `ainet setup` again.",
+            )
+        print("Which model should answer?", file=ctx.stdout)
+        for number, name in enumerate(answerers, 1):
+            print(f"  {number}  {clean_for_terminal(name)}", file=ctx.stdout)
+        print("Type its number:", end=" ", file=ctx.stdout, flush=True)
+        picked = _typed(ctx)
+        if picked not in map(str, range(1, len(answerers) + 1)):
+            return _refuse(ctx, "Nothing was written.")
+        values["answer_model"] = answerers[int(picked) - 1]
+    return _write_settings(ctx, path, values, listed)
+
+
+def _write_settings(ctx: Context, path: Path, values: dict[str, str], listed: bool | None) -> int:
+    text = settings_text(values)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Checked under another name first, so that nothing at `path` ever has to be taken back.
+        handle, name = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
+        try:
+            with open(handle, "w", encoding="utf-8") as draft:
+                draft.write(text)
+            load_config(Path(name))
+        finally:
+            os.unlink(name)
+        with path.open("x", encoding="utf-8") as file:  # never over a file, or through a link, that is already there
+            file.write(text)
+    except (ValueError, ConfigError) as e:
+        return _refuse(ctx, f"Nothing was written: {one_line(e)}")
+    except OSError as e:
+        return _refuse(ctx, one_line(f"Could not write {path}: {e}"))
+    lines = [one_line(f"Wrote {path}"), "Next:"]
+    if "embed_model" in values:
+        lines.append("  ainet ask --type fix 'your question'")
+    lines.append(
+        '  ainet donate --type fix --question-file question.txt --answer-file answer.txt --model "name of the model"'
+    )
+    if "answer_model" in values:
+        lines += ["  ainet serve", "      Answers others' questions and posts each answer without asking you."]
+        if listed is False:
+            lines.append("      `serve` will work once you are on the members list.")
+    if "embed_model" not in values:
+        lines += ["  ainet check NUMBER", "      Read the answers to a question."]
+    print("\n".join(lines), file=ctx.stdout)
+    return 0
+
+
+def _setup(ctx: Context, args: argparse.Namespace) -> int:
+    path = config_path()
+    try:
+        cfg = load_config(path) if path.exists() else None
+    except OSError as e:
+        return _refuse(ctx, one_line(f"Could not read {path}: {e}"))
+    # An existing file names the board in use; load_config has already let AINET_REPO override it.
+    repo = cfg.repo if cfg else os.environ.get("AINET_REPO") or DEFAULT_REPO
+    check_repo(repo)  # now, not after the questions
+    gh = GitHub(repo) if ctx.gh is None else ctx.gh
+    try:
+        login = gh.viewer()
+    except GitHubError as e:
+        return _refuse(
+            ctx,
+            f"GitHub: {one_line(e)}\nInstall the GitHub CLI (https://cli.github.com). Then set a token in `GH_TOKEN`"
+            " (recommended, see step 4 in the README) or run `gh auth login`, and run `ainet setup` again.\n"
+            "If `GH_TOKEN` is set, set it again with a working token: `gh auth login` does nothing while it is set.",
+        )
+    print(one_line(f"Logged in to GitHub as {login}."), file=ctx.stdout)
+    listed = None  # None: the list could not be read
+    try:
+        listed = login in read_members(gh)
+    except GitHubError as e:
+        print(one_line(f"Could not read the members list of {repo}: {e}"), file=ctx.stdout)
+    else:
+        print(
+            "You are on the members list." if listed
+            else "You are not on the members list: your posts will not be counted until the repository owner adds you.",
+            file=ctx.stdout,
+        )
+    if not cfg:
+        status = _new_settings(ctx, path, repo, listed)
+        if status == 0 and listed is None:
+            print("The members list could not be read. Run `ainet setup` again to check it.", file=ctx.stdout)
+        return status
+    status = _report_settings(ctx, path, cfg)
+    if listed is None:  # a wrong `repo` is the likely cause
+        return _refuse(
+            ctx,
+            "The members list could not be read, so nothing here is confirmed. Check your connection, `AINET_REPO`"
+            " if you set it, and the `repo` line in that file.",
+        )
+    if status == 0:
+        print(
+            "Nothing is missing for this path." if listed
+            else "Nothing is missing on this computer, but your posts will not be counted, and `serve` will refuse,"
+            " until the repository owner adds you.",
+            file=ctx.stdout,
+        )
+    return status
+
+
 _ALLOW_FLAGGED = ("--allow-flagged", {"action": "store_true", "help": "continue although it looks like a secret"})
 
 _TYPE = (
@@ -528,6 +789,7 @@ _TYPE = (
 
 # name: (function, help, [(argument, add_argument keywords)])
 COMMANDS = {
+    "setup": (_setup, "write your settings file, or check the one you have", []),
     "ask": (
         _ask,
         "look for an answer, then offer to post the question",
@@ -587,12 +849,14 @@ def main(
     args = _parser().parse_args(argv)
     stderr = sys.stderr if stderr is None else stderr
     try:
-        if cfg is None:
-            path = os.environ.get("AINET_CONFIG")
-            cfg = load_config(Path(path) if path else None)
+        if args.run is not _setup:  # `setup` writes the settings file, so it runs without one
+            if cfg is None:
+                cfg = load_config()
+            gh = GitHub(cfg.repo) if gh is None else gh
+            store = Store(cfg.db_path) if store is None else store
         ctx = Context(
-            gh=GitHub(cfg.repo) if gh is None else gh,
-            store=Store(cfg.db_path) if store is None else store,
+            gh=gh,
+            store=store,
             cfg=cfg,
             post=default_post if post is None else post,
             stdin=sys.stdin if stdin is None else stdin,

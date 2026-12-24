@@ -12,6 +12,7 @@ MAX_REFERENCES = 3
 MAX_REFERENCE_CHARS = 1200
 MAX_REFERENCE_QUESTION_CHARS = 300
 CONTEXT_TOKENS = 8192
+LIST_TIMEOUT_S = 5
 
 ANSWER_RULES = (
     "You are answering a question posted by a stranger. Write a short, correct answer in plain text.\n"
@@ -46,8 +47,10 @@ def build_opener() -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
 
-def default_post(url: str, payload: dict, timeout: float) -> dict:
-    request = urllib.request.Request(url, json.dumps(payload).encode(), {"Content-Type": "application/json"})
+def default_post(url: str, payload: dict | None, timeout: float) -> dict:
+    """POST `payload` as JSON, or GET when it is None."""
+    data = None if payload is None else json.dumps(payload).encode()
+    request = urllib.request.Request(url, data, {"Content-Type": "application/json"})
     with build_opener().open(request, timeout=timeout) as reply:
         return json.load(reply)
 
@@ -56,11 +59,13 @@ def _unexpected(url: str) -> ModelUnavailable:
     return ModelUnavailable(f"the model server at {url} sent an unexpected reply", "malformed")
 
 
-def _call(url: str, payload: dict, timeout: float, post) -> dict:
+def _call(url: str, payload: dict | None, timeout: float, post) -> dict:
+    if payload is not None and not payload["model"]:  # commands refuse first; this keeps an empty name from Ollama and from the store
+        raise ModelUnavailable("no model is set for this. Run ainet setup.", "missing-model")
     try:
         reply = post(url, payload, timeout)
     except urllib.error.HTTPError as e:
-        if e.code == 404:
+        if e.code == 404 and payload is not None:
             model = payload["model"]
             raise ModelUnavailable(f"model {model} is not installed: run `ollama pull {model}`", "missing-model") from e
         raise ModelUnavailable(f"the model server at {url} answered HTTP {e.code}", "http") from e
@@ -76,6 +81,18 @@ def _call(url: str, payload: dict, timeout: float, post) -> dict:
     if not isinstance(reply, dict):
         raise _unexpected(url)
     return reply
+
+
+def list_models(cfg: Config, post=default_post) -> list[tuple[str, list | None]]:
+    """(name, capabilities) of each model Ollama has; capabilities is None when the server does not say."""
+    url = cfg.ollama_url + "/api/tags"
+    models = _call(url, None, LIST_TIMEOUT_S, post).get("models")
+    if not isinstance(models, list) or not all(isinstance(m, dict) for m in models):
+        raise _unexpected(url)
+    found = [(m.get("name"), m.get("capabilities")) for m in models]
+    if not all(isinstance(name, str) and name.strip() and isinstance(can, list | None) for name, can in found):
+        raise _unexpected(url)
+    return found
 
 
 def embed(text: str, cfg: Config, post=default_post) -> list[float]:

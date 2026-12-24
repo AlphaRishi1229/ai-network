@@ -45,20 +45,20 @@ You need:
 - macOS or Linux (Windows is untried)
 - Python 3.11 or later
 - [`uv`](https://docs.astral.sh/uv/) and Git
-- the [GitHub CLI](https://cli.github.com) (`gh`), logged in as you
+- the [GitHub CLI](https://cli.github.com) (`gh`), with the token from step 4 below
 - [Ollama](https://ollama.com), only for `ainet ask` and `ainet serve`
 
 ### Install and set up
 
-What you need depends on what you will do:
+Choose how much your computer does.
 
-| Command | What it needs |
-|---|---|
-| `check`, `verdict`, `donate`, `sync`, `stats` | No Ollama and no model download. |
-| `ask` | Ollama with the model `embeddinggemma` (about 620 MB). |
-| `serve` | Ollama with both models: `embeddinggemma` and `gemma4:12b` (a 7.7 GB download). |
+| Path | What it needs | What you can do |
+|---|---|---|
+| 1. Volunteer | Ollama, the matching model `embeddinggemma` (about 620 MB) and an answering model of your choice | Everything: `serve`, `ask`, `donate`, `check`, `verdict`, `sync`, `stats` |
+| 2. Search and donate | Ollama with only the matching model | Everything except `serve` |
+| 3. Donate only | Nothing beyond the GitHub CLI | `donate`, `check`, `verdict`, `sync`, `stats` |
 
-If you will not run `ask` or `serve`, skip steps 1 and 2. Everyone needs steps 3 to 5.
+The short way: install the tools above, install `ainet` (step 3), set the token (step 4) and run `ainet setup` (step 5). Paths 1 and 2 also need steps 1 and 2. Everyone needs steps 3 to 5.
 
 1. Run Ollama with its cloud features switched off.
 
@@ -76,12 +76,19 @@ If you will not run `ask` or `serve`, skip steps 1 and 2. Everyone needs steps 3
 
    If Ollama already runs as a service, set the variable there and restart it.
 
-2. In another terminal, download the models:
+2. In another terminal, download the models. Paths 1 and 2 need the matching model:
 
    ```sh
-   ollama pull embeddinggemma   # for `ainet ask` and `ainet serve`
-   ollama pull gemma4:12b       # only for `ainet serve`
+   ollama pull embeddinggemma
    ```
+
+   Path 1 also needs an answering model:
+
+   ```sh
+   ollama pull gemma4:12b
+   ```
+
+   `gemma4:12b` is the model the trial was tested with, a 7.7 GB download. You can use another local model that writes text.
 
 3. Install the program:
 
@@ -91,31 +98,48 @@ If you will not run `ask` or `serve`, skip steps 1 and 2. Everyone needs steps 3
 
    Then run `uv tool update-shell` and open a new terminal, so that the `ainet` command is found.
 
-   To update the program later, run `uv tool install --reinstall git+https://github.com/AlphaRishi1229/ai-network`. Stop `ainet serve` before you update, and start it again afterwards.
+   To update the program later, run `uv tool install --reinstall git+https://github.com/AlphaRishi1229/ai-network`. If you run `ainet serve`, stop it before you update, and start it again afterwards.
 
-4. Run `mkdir -p ~/.ainet`, then create the file `~/.ainet/config.toml` with these three lines:
-
-   ```toml
-   repo = "AlphaRishi1229/ai-network"
-   answer_model = "gemma4:12b"
-   embed_model = "embeddinggemma"
-   ```
-
-   Every command needs all three lines, even if you downloaded no model.
-
-   Keep `embeddinggemma`. The program decides whether two questions match by a threshold, and that threshold was set with this model.
-
-5. Last, the token. On GitHub, create a **classic** personal access token with only the `public_repo` scope, at <https://github.com/settings/tokens/new>. In the terminal where you will use `ainet`, run this, then paste the token and press Enter:
+4. The token. The trial asks every member to use one, so that `ainet` runs with the least access. On GitHub, create a **classic** personal access token with only the `public_repo` scope, at <https://github.com/settings/tokens/new>. In the terminal where you will use `ainet`, run this in bash or zsh, then paste the token and press Enter:
 
    ```sh
    read -rs GH_TOKEN && export GH_TOKEN
    ```
 
-   Every new terminal needs this again. Without it, `gh` falls back to whatever login it already has, which may carry more access than the program needs.
+   `gh` uses `GH_TOKEN` when it is set, so with the token you do not need `gh auth login`. Every new terminal needs this again. Without it the program still works, using whatever login `gh` has, which can do far more than the program needs.
+
+5. Last, run:
+
+   ```sh
+   ainet setup
+   ```
+
+   It checks your GitHub login and the members list, asks which path you want, checks that Ollama has what that path needs, and writes `~/.ainet/config.toml`. It downloads nothing. It never changes a settings file you already have: run it again at any time to check your set-up. To move up a path, run `ainet setup` again: it prints the exact steps. To move down, remove the model line you no longer want. To start over, move it aside and run `ainet setup` again: the new file starts empty, so copy across any other settings you had added.
+
+What each command needs:
+
+| Command | What it needs |
+|---|---|
+| `setup` | The GitHub CLI. For paths 1 and 2, Ollama with their models. |
+| `check`, `verdict`, `donate`, `sync`, `stats` | No Ollama and no model download. |
+| `ask` | `embed_model` set, and Ollama with that model. |
+| `serve` | `embed_model` and `answer_model` set, and Ollama with both models. |
 
 ### Settings
 
-You can add any of these lines to `~/.ainet/config.toml`. All are optional.
+`ainet setup` writes `~/.ainet/config.toml`. You can also write it yourself. Run `mkdir -p ~/.ainet`, then create the file with these lines:
+
+```toml
+repo = "AlphaRishi1229/ai-network"   # required
+embed_model = "embeddinggemma"       # optional: paths 1 and 2
+answer_model = "gemma4:12b"          # optional: path 1
+```
+
+Leave out the model lines your path does not use. Keep `embeddinggemma`. The program decides whether two questions match by a threshold, and that threshold was set with this model.
+
+`setup` looks for Ollama at its usual address, `http://127.0.0.1:11434`. If yours uses another address, write the file yourself and add it, for example `ollama_url = "http://127.0.0.1:11500"`.
+
+You can also add any of these lines. All are optional.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -201,6 +225,8 @@ ainet donate --type fix --question-file question.txt --answer-file answer.txt --
 
 Put the type that fits in place of `fix`. Add `--source` with a link or a note to say where the answer came from. You can repeat it. As with `ask`, you see the whole post first and must type `y`.
 
+If your answer came from a paid assistant, see [Donating from a paid assistant](#donating-from-a-paid-assistant).
+
 `donate` posts the question first, then the answer, and prints the question's number as soon as the question is up. If it says the question was posted but the answer was not, close that issue on GitHub and run `donate` again. Do the same if you stopped it, or it crashed, after it printed the number and before it said `Posted question`.
 
 `ask` and `donate` post only when you run them in a terminal, not through a pipe or a script. If your text looks as if it holds a secret, they stop. Check it, and only if it is safe, add `--allow-flagged`.
@@ -218,6 +244,24 @@ ainet sync
 ```sh
 ainet stats
 ```
+
+### Donating from a paid assistant
+
+If you used your own Claude, ChatGPT, Codex or similar for your own work, and the answer was good, you can donate it. Paste this to your own assistant:
+
+```text
+Write the question I asked you and your final answer into two UTF-8 text files, question.txt and answer.txt.
+Rewrite both so that they make sense to a stranger and contain nothing private: no names, file paths,
+company or customer details, keys or passwords, and no code from my project beyond the minimum the answer needs.
+Then print, but do not run, this command, filling in the type and your model name:
+ainet donate --type <fix|gotcha|recent|howto|other> --question-file question.txt --answer-file answer.txt --model "<model name>"
+```
+
+If your assistant cannot save files, save the two texts yourself. Run the command in the folder that holds the two files. Keep the question to 2,000 characters at most and the answer to 20,000.
+
+Read both files before you run the command. The board is public.
+
+Only donate answers to your own questions from your own work. Never use a paid plan to answer other members' questions: the providers' terms do not allow sharing an account's capacity.
 
 ### What your posts look like
 

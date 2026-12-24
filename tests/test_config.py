@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from ainet.config import Config, ConfigError, load_config
+from ainet.config import Config, ConfigError, config_path, load_config
 
 MINIMAL = 'repo = "o/r"\nanswer_model = "m"\nembed_model = "e"\n'
 
@@ -10,6 +10,7 @@ MINIMAL = 'repo = "o/r"\nanswer_model = "m"\nembed_model = "e"\n'
 @pytest.fixture(autouse=True)
 def no_env_repo(monkeypatch):
     monkeypatch.delenv("AINET_REPO", raising=False)
+    monkeypatch.delenv("AINET_CONFIG", raising=False)
 
 
 def test_defaults(tmp_path):
@@ -35,12 +36,21 @@ def test_file_overrides_defaults(tmp_path):
     assert (c.max_answers, c.db_path) == (2, Path.home() / "x.db")
 
 
-@pytest.mark.parametrize("key", ["repo", "answer_model", "embed_model"])
+@pytest.mark.parametrize("key", ["repo"])
 def test_missing_required_key_is_named(tmp_path, key):
     lines = [line for line in MINIMAL.splitlines() if not line.startswith(key)]
     (tmp_path / "config.toml").write_text("\n".join(lines))
     with pytest.raises(ConfigError, match=key):
         load_config(tmp_path / "config.toml")
+
+
+@pytest.mark.parametrize("absent", [("answer_model",), ("embed_model",), ("answer_model", "embed_model")])
+def test_the_model_settings_may_be_absent(tmp_path, absent):
+    lines = [line for line in MINIMAL.splitlines() if not line.startswith(absent)]
+    (tmp_path / "config.toml").write_text("\n".join(lines))
+    c = load_config(tmp_path / "config.toml")
+    for key, value in (("answer_model", "m"), ("embed_model", "e")):
+        assert getattr(c, key) == ("" if key in absent else value)
 
 
 def test_invalid_toml_names_the_file(tmp_path):
@@ -56,6 +66,19 @@ def test_default_path_is_under_home(tmp_path, monkeypatch):
     (tmp_path / ".ainet").mkdir()
     (tmp_path / ".ainet" / "config.toml").write_text(MINIMAL)
     assert load_config().repo == "o/r"
+
+
+def test_dataclass_models_default_to_empty():
+    assert (Config(repo="o/r").answer_model, Config(repo="o/r").embed_model) == ("", "")
+
+
+def test_the_settings_path_is_ainet_config_if_set(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AINET_CONFIG", str(tmp_path / "elsewhere.toml"))
+    (tmp_path / "elsewhere.toml").write_text(MINIMAL)
+    assert config_path() == tmp_path / "elsewhere.toml" and load_config().repo == "o/r"
+    monkeypatch.setenv("AINET_CONFIG", "")
+    assert config_path() == tmp_path / ".ainet" / "config.toml"
 
 
 def test_dataclass_paths_default_to_none():
@@ -148,7 +171,8 @@ BAD = [
     *[(key, value) for key in WHOLE for value in ("0", "-1", "1.5", "true", '"90"')],
     *[("vote_wait_hours", value) for value in ("-1", "1.5", "false", '"6"')],
     *[("match_threshold", value) for value in ("2", "-0.1", "nan", "true", '"0.8"')],
-    *[(key, value) for key in ("repo", "answer_model", "embed_model", "ollama_url") for value in ("5", '["x"]')],
+    *[(key, value) for key in ("repo", "answer_model", "embed_model", "ollama_url", "db_path", "asks_log")
+      for value in ("5", '["x"]')],
 ]
 
 
@@ -192,3 +216,20 @@ def test_max_answers_cannot_be_raised_above_three(tmp_path, value):
     assert load_config(_config_with(tmp_path, "max_answers", "3")).max_answers == 3
     with pytest.raises(ConfigError, match="max_answers must be at most 3"):
         load_config(_config_with(tmp_path, "max_answers", value))
+
+
+def test_with_no_settings_file_the_error_says_to_run_setup(tmp_path):
+    with pytest.raises(ConfigError, match="no settings file at .*config.toml.*Run `ainet setup`"):
+        load_config(tmp_path / "config.toml")
+
+
+def test_a_file_without_repo_still_says_to_set_it_there(tmp_path):
+    (tmp_path / "config.toml").write_text('embed_model = "e"\n')
+    with pytest.raises(ConfigError, match=r"missing config key: repo \(set it in "):
+        load_config(tmp_path / "config.toml")
+
+
+def test_ainet_repo_does_not_stand_in_for_a_settings_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("AINET_REPO", "o/r")
+    with pytest.raises(ConfigError, match="no settings file at .*Run `ainet setup`"):
+        load_config(tmp_path / "config.toml")

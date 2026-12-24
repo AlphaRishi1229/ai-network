@@ -17,15 +17,32 @@ _MINIMUMS = {
 }
 
 
+DEFAULT_REPO = "AlphaRishi1229/ai-network"  # what `ainet setup` writes unless AINET_REPO says otherwise
+DEFAULT_EMBED_MODEL = "embeddinggemma"  # the match threshold was set with this model
+
+
 class ConfigError(Exception):
     pass
+
+
+def is_cloud(model: str) -> bool:
+    return "cloud" in model.lower()
+
+
+def config_path() -> Path:
+    return Path(os.environ.get("AINET_CONFIG") or Path.home() / ".ainet" / "config.toml")
+
+
+def check_repo(repo: str) -> None:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise ConfigError(f"repo must be owner/name, not {repo!r}")
 
 
 @dataclass(frozen=True)
 class Config:
     repo: str
-    answer_model: str
-    embed_model: str
+    answer_model: str = ""  # "" means none: `serve` needs both models, `ask` the embedding one
+    embed_model: str = ""
     max_answers: int = 3
     expiry_days: int = 90
     daily_cap_per_asker: int = 10
@@ -41,9 +58,11 @@ class Config:
 
 
 def load_config(path: Path | None = None) -> Config:
-    path = path or Path.home() / ".ainet" / "config.toml"
+    path = path or config_path()
+    if not path.exists():  # before AINET_REPO: an environment variable does not stand in for the file
+        raise ConfigError(f"there is no settings file at {path}, so no repo is set. Run `ainet setup`.")
     try:
-        data = tomllib.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
         raise ConfigError(f"invalid TOML in {path}: {e}") from e
     # A misspelt name would otherwise be passed over, leaving the default in force without a word.
@@ -51,11 +70,10 @@ def load_config(path: Path | None = None) -> Config:
         raise ConfigError(f"unknown setting in {path}: {', '.join(unknown)}")
     if os.environ.get("AINET_REPO"):
         data["repo"] = os.environ["AINET_REPO"]
-    for key in ("repo", "answer_model", "embed_model"):
-        if not data.get(key):
-            raise ConfigError(f"missing config key: {key} (set it in {path})")
+    if not data.get("repo"):
+        raise ConfigError(f"missing config key: repo (set it in {path})")
     values = {f.name: data[f.name] for f in fields(Config) if f.name in data}
-    for key in ("repo", "answer_model", "embed_model", "ollama_url"):
+    for key in ("repo", "answer_model", "embed_model", "ollama_url", "db_path", "asks_log"):
         if key in values and not isinstance(values[key], str):
             raise ConfigError(f"{key} must be a string")  # not echoed: it could hold a URL with a password
     for key, minimum in _MINIMUMS.items():
@@ -70,14 +88,13 @@ def load_config(path: Path | None = None) -> Config:
     if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
         raise ConfigError(f"match_threshold must be a number from 0 to 1, not {threshold!r}")
     repo = values["repo"]
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
-        raise ConfigError(f"repo must be owner/name, not {repo!r}")
+    check_repo(repo)
     url = values.get("ollama_url", Config.ollama_url)
     if not re.fullmatch(_LOCAL_URL, url, re.IGNORECASE | re.ASCII):
         raise ConfigError("ollama_url must be http://127.0.0.1, localhost or [::1], with no user name or password")
     values["ollama_url"] = url.rstrip("/")  # Ollama redirects `//api/...`, and redirects are refused
     for key in ("answer_model", "embed_model"):
-        if "cloud" in values[key].lower():
+        if is_cloud(values.get(key, "")):
             raise ConfigError(f"{key} must be a local model, not {values[key]!r}")
     # A string here would be read letter by letter, and an empty one as "serve everyone".
     serve_only = values.get("serve_only", [])
