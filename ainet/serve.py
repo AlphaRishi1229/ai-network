@@ -1,7 +1,11 @@
 """One cycle of a volunteer's machine. It posts under their account with nobody watching; board text is untrusted."""
 
+import itertools
+import random
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from typing import TextIO
 
 from ainet.config import Config
 from ainet.format import PostError, parse_post, render_answer
@@ -18,6 +22,7 @@ from ainet.textsafe import clean_for_terminal, outgoing
 
 COOLDOWN_HOURS = 6
 MAX_VOTES_PER_CYCLE = 5  # vote generations; the daily cap on askers covers answers only
+GITHUB_ERROR_PAUSE = 300  # seconds
 
 
 @dataclass
@@ -263,3 +268,37 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
     else:  # nothing above ended the cycle
         actions += _vote(gh, store, cfg, post, viewer, now, state)
     return actions
+
+
+def _printable(line: str) -> str:
+    """One line that is safe for a terminal; details and error messages can quote GitHub or the model server."""
+    return clean_for_terminal(" ".join(line.split()))
+
+
+def print_actions(actions: list[Action], when: str, out: TextIO) -> None:
+    for action in actions:
+        line = f"{when} {action.kind}"
+        if action.question:
+            line += f" question {action.question}"
+        if action.detail:
+            line += f": {action.detail}"
+        print(_printable(line), file=out)
+    out.flush()
+
+
+def serve_loop(
+    gh: GitHub, store: Store, cfg: Config, post, clock: Callable[[], str], sleep: Callable[[float], object],
+    out: TextIO, cycles: int | None = None,
+) -> None:
+    """Run a cycle, sleep, and again, `cycles` times or for ever. No `Exception` from a cycle ends it."""
+    state = ServeState()
+    for _ in itertools.count() if cycles is None else range(cycles):
+        try:
+            now = clock()
+            actions = serve_once(gh=gh, store=store, cfg=cfg, post=post, now=now, state=state)
+            print_actions(actions, now, out)
+        except Exception as e:  # unattended for weeks: say what happened and carry on
+            print(_printable(f"cycle failed: {type(e).__name__}: {e}"), file=out, flush=True)
+            actions = []
+        github_failed = any(a.github_error for a in actions)
+        sleep(GITHUB_ERROR_PAUSE if github_failed else cfg.poll_seconds + random.uniform(0, 30))

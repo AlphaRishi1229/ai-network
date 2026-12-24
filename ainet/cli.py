@@ -6,6 +6,7 @@ import math
 import os
 import shutil
 import sys
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -19,6 +20,7 @@ from ainet.llm import MAX_QUESTION_CHARS, ModelUnavailable, default_post, embed
 from ainet.rank import counted, rank, scores
 from ainet.search import index_missing, nearest
 from ainet.secrets import find_secrets
+from ainet.serve import ServeState, print_actions, serve_loop, serve_once
 from ainet.stats import compute_stats
 from ainet.store import Store
 from ainet.sync import sync
@@ -408,6 +410,24 @@ def _stats(ctx: Context, args: argparse.Namespace) -> int:
     return 0
 
 
+def _serve(ctx: Context, args: argparse.Namespace) -> int:
+    viewer = ctx.gh.viewer()
+    if viewer not in ctx.gh.get_members():
+        return _refuse(ctx, "You are not on the members list, so your answers would not count.")
+    if args.once:
+        print_actions(serve_once(ctx.gh, ctx.store, ctx.cfg, ctx.post, ctx.now, ServeState()), ctx.now, ctx.stdout)
+        return 0
+    print(
+        "serve posts your model's answers and votes without asking. Stop it with Ctrl-C.",
+        file=ctx.stdout, flush=True,
+    )
+    try:
+        serve_loop(ctx.gh, ctx.store, ctx.cfg, ctx.post, clock=_utc_now, sleep=time.sleep, out=ctx.stdout)
+    except KeyboardInterrupt:
+        print("stopped", file=ctx.stdout)
+    return 0
+
+
 _ALLOW_FLAGGED = ("--allow-flagged", {"action": "store_true", "help": "continue although it looks like a secret"})
 
 # name: (function, help, [(argument, add_argument keywords)])
@@ -427,6 +447,14 @@ COMMANDS = {
             ("--model", {"required": True, "help": "the model that wrote the answer"}),
             ("--source", {"action": "append", "default": [], "help": "a source for the answer; may be repeated"}),
         ],
+    ),
+    "serve": (
+        _serve,
+        "answer other members' questions with your local model and vote, posting without asking",
+        [("--once", {
+            "action": "store_true",
+            "help": "run one cycle, to try it; not for scheduling, as each run forgets what earlier runs did",
+        })],
     ),
     "sync": (_sync, "refresh your copy of the board", []),
     "stats": (_stats, "show the trial's counters", []),
@@ -450,6 +478,10 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def main(
     argv: list[str] | None = None, *, gh=None, store=None, cfg=None, post=None,
     stdin=None, stdout=None, stderr=None, now=None,
@@ -468,7 +500,7 @@ def main(
             stdin=sys.stdin if stdin is None else stdin,
             stdout=sys.stdout if stdout is None else stdout,
             stderr=stderr,
-            now=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if now is None else now,
+            now=_utc_now() if now is None else now,
         )
         return args.run(ctx, args)
     except (GitHubError, ModelUnavailable, ConfigError) as e:
