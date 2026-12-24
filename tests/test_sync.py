@@ -52,12 +52,13 @@ def test_members_are_read_first_and_stored(fake_gh, store):
 
 
 def test_fields_of_a_kept_question_and_answer(fake_gh, store):
-    fake_gh.add_issue(1, "ann", Q("the question", expires_days=30), created_at="2026-12-19T00:00:00Z")
+    body = Q("the question", expires_days=30)
+    fake_gh.add_issue(1, "ann", body, created_at="2026-12-19T00:00:00Z", title="GitHub's title")
     body = render_answer("the answer", "llama:8b", ["https://a"], donated=True)
     fake_gh.add_comment(1, 10, "cat", body, created_at="2026-12-19T01:00:00Z", updated_at="2026-12-19T02:00:00Z")
     sync(fake_gh, store, T1)
     q, a = store.question(1), store.answer(10)
-    assert (q.title, q.text, q.expires_days, q.created_at) == ("Q: the question", "the question", 30, "2026-12-19T00:00:00Z")
+    assert (q.title, q.text, q.expires_days, q.created_at) == ("GitHub's title", "the question", 30, "2026-12-19T00:00:00Z")
     assert (a.question_number, a.author, a.text, a.model, a.sources, a.donated) == (
         1, "cat", "the answer", "llama:8b", "https://a", True,
     )
@@ -102,7 +103,9 @@ def test_expires_days_fallback(fake_gh, store, value, days):
 def test_closed_and_donated_flags(fake_gh, store):
     fake_gh.add_issue(1, "ann", Q("q"))
     fake_gh.add_issue(2, "ann", Q("q", donated=True), state="closed")
+    fake_gh.add_comment(1, 10, "cat", A("a"))
     sync(fake_gh, store, T1)
+    assert store.answer(10).donated is False and store.question(1).donated is False
     assert (store.question(1).closed, store.question(1).donated) == (False, False)
     assert (store.question(2).closed, store.question(2).donated) == (True, True)
 

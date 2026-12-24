@@ -56,10 +56,12 @@ class FakeGitHub:
 
     # Set-up.
 
-    def add_issue(self, number, login, body, created_at="2026-12-20T00:00:00Z", state="open"):
+    def add_issue(self, number, login, body, created_at="2026-12-20T00:00:00Z", state="open", title=None):
         post = parse_post(body)
+        if title is None:
+            title = title_for(post.text if post else body)
         self.issues[number] = {
-            "number": number, "user": _user(login), "title": title_for(post.text if post else body),
+            "number": number, "user": _user(login), "title": title,
             "body": body, "created_at": created_at, "state": state,
         }
 
@@ -120,6 +122,8 @@ class FakeGitHub:
 
     def get_question(self, number):
         self._call("get_question", number)
+        if number not in self.issues:
+            raise GitHubError("gh: Not Found (HTTP 404)")
         return copy.deepcopy(self.issues[number])
 
     def list_comments(self, number):
@@ -153,6 +157,8 @@ class FakeGitHub:
         return comment_id
 
     def react(self, comment_id, content):
+        if content not in REACTIONS:
+            raise ValueError(f"reaction must be one of {REACTIONS}, not {content!r}")
         self._call("react", comment_id, content)
         mine = (_user(self.login), content)
         # GitHub keeps one reaction of each content per user.
