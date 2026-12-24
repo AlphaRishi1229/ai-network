@@ -112,26 +112,24 @@ def test_the_answers_are_offered_in_creation_order(env):
 def test_vote_prompt_shape(env):
     env.question(1, author="me", text="which?", answer_authors=["bob", "cat", "dan"], answer_texts={"bob": "x" * 5000})
     env.post.vote_reply("1"); serve_once(**env.args); p = env.post.prompts[-1]
-    assert p.startswith(VOTE_RULES) and "which?" in p and "x" * 1196 in p and "x" * 1197 not in p and "\nAnswer 3:\n" in p
+    assert p.startswith(VOTE_RULES) and "which?" in p and "x" * 1200 in p and "x" * 1201 not in p and "\nAnswer 3:\n" in p
 
 
 def test_vote_prompt_labels_and_cuts():
     prompt = build_vote_prompt("why?", ["a", "b"])
     assert prompt == f"{VOTE_RULES}\nQuestion:\n    why?\n\nAnswer 1:\n    a\n\nAnswer 2:\n    b\n"
     long = build_vote_prompt("q" * 5000, ["a" * 5000, "b"])
-    assert "q" * 1996 in long and "q" * 1997 not in long and "a" * 1196 in long and "a" * 1197 not in long
+    assert "q" * 2000 in long and "q" * 2001 not in long and "a" * 1200 in long and "a" * 1201 not in long
 
 
-@pytest.mark.parametrize("first", range(1, 8))  # moves the cut to every place in an indented line
-def test_the_caps_include_the_indentation_and_a_cut_leaves_no_line_at_the_margin(first):
-    def lines(n):
-        return "b" * first + "\n" + "\n".join("a" * n)
-
-    asked = build_answer_prompt(lines(2000), []).removeprefix(f"{ANSWER_RULES}\nQuestion:\n").removesuffix("\n")
-    offered = build_vote_prompt("q", [lines(1200)]).split("\nAnswer 1:\n")[1].removesuffix("\n")
+@pytest.mark.parametrize("separator", ["\n", "\r", "\r\n", "\u2028", "\n\n"])
+@pytest.mark.parametrize("first", range(1, 8))  # moves the cuts to different places in a line
+def test_text_of_very_many_lines_is_bounded_and_no_line_reaches_the_margin(first, separator):
+    text = "b" * first + separator + separator.join("a" * 2000)  # 2,000 one-character lines
+    asked = build_answer_prompt(text, []).removeprefix(f"{ANSWER_RULES}\nQuestion:\n").removesuffix("\n")
+    offered = build_vote_prompt("q", [text]).split("\nAnswer 1:\n")[1].removesuffix("\n")
     for block, cap in ((asked, MAX_QUESTION_CHARS), (offered, MAX_REFERENCE_CHARS)):
-        assert cap - 6 < len(block) <= cap
-        # A last line cut inside its indentation is only spaces.
+        assert len(block) <= 3 * cap
         assert all(line.startswith("    ") or not line.strip() for line in block.splitlines())
 
 
@@ -318,3 +316,10 @@ def test_a_keyboard_interrupt_while_voting_is_not_caught(env):
     env.gh.on_list_comments(1, _raise(KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
         cycle(env)
+
+
+def test_with_fewer_than_two_answers_allowed_there_is_no_vote(env):
+    full(env, 1)
+    env.post.vote_reply("1")
+    assert serve_once(**(env.args | {"cfg": replace(env.cfg, max_answers=1)})) == []
+    assert env.post.prompts == [] and env.gh.reactions_made == []

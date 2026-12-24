@@ -191,3 +191,19 @@ def test_the_readme_commands_for_serve_parse():
     for command in commands:
         _parser().parse_args(command.split())
     assert "six hours" in readme and "Ctrl-C" in readme and "`ainet serve` is coming" not in readme
+
+
+@pytest.mark.parametrize("argv", [("serve", "--once"), ("serve",)])
+@pytest.mark.parametrize("error, says", [(ConnectionRefusedError(), "start Ollama"), (TimeoutError(), "did not answer")])
+def test_serve_shows_a_broken_set_up_before_the_first_cycle(env, monkeypatch, argv, error, says):
+    monkeypatch.setattr("ainet.cli.time.sleep", lambda s: pytest.fail("the loop started"))
+    env.question(1, author="ann")
+    env.post.fail_once(error)
+    assert env.run(*argv) == 1
+    assert says in env.err() and env.err().count("\n") == 1 and env.out() == ""
+    assert env.gh.calls == [("viewer",), ("get_members",)]
+    assert [payload["input"] for _, payload, _ in env.post.calls] == ["ainet"]
+
+
+def test_serve_once_with_nothing_to_do_says_so(env):
+    assert env.run("serve", "--once") == 0 and env.out() == "nothing to do\n"

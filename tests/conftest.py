@@ -211,8 +211,9 @@ class FakePost:
     def reply_embedding(self, vec):
         self._vectors.append(vec)
 
-    def reply_text(self, text):
-        self._texts.append(text)
+    def reply_text(self, text, cut_off=False):
+        """Queue a generate reply; `cut_off` says the model ran into its length limit."""
+        self._texts.append({"response": text, "done_reason": "length" if cut_off else "stop"})
 
     def vote_reply(self, text):
         """Reply to every vote prompt with `text`."""
@@ -251,7 +252,7 @@ class FakePost:
         if generating and self._vote_reply is not None and payload["prompt"].startswith(VOTE_RULES):
             return {"response": self._vote_reply}
         if generating:
-            return {"response": self._texts.pop(0) if self._texts else "model answer"}
+            return self._texts.pop(0) if self._texts else {"response": "model answer"}
         if self._vectors:
             return {"embeddings": [self._vectors.pop(0)]}
         return {"embeddings": [self.vector("" if self._all_equal else payload["input"])]}

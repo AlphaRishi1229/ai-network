@@ -11,7 +11,7 @@ from ainet.config import Config
 from ainet.format import PostError, parse_post, render_answer
 from ainet.gh import GitHub, GitHubError
 from ainet.llm import (
-    MAX_REFERENCES, ModelUnavailable, build_answer_prompt, build_vote_prompt, generate, parse_vote,
+    MAX_REFERENCES, ModelUnavailable, build_answer_prompt, build_vote_prompt, generate, generate_reply, parse_vote,
 )
 from ainet.rank import counted, rank, scores
 from ainet.search import index_missing, nearest
@@ -147,6 +147,8 @@ def _reason_not_to_post(
         return "it is no longer a question"
     if post.fields.get("donated") == "true":
         return "it is now donated"
+    if post.text != question.text:
+        return "the question changed"
     current = replace(question, expires_days=expires_days(post.fields.get("expires-days", "")))
     if store.is_expired(current, now):
         return "it has expired"
@@ -167,10 +169,10 @@ def _votable(
         answers = store.answers(q.number)
         if len(answers) < cfg.max_answers and datetime.fromisoformat(q.created_at) > waited_since:
             continue
-        others = [a for a in answers if a.author != viewer]
+        others = [a for a in answers if a.author != viewer][: cfg.max_answers]  # a posting race can leave more
         voted = any(r.user == viewer and r.content == "rocket" for a in answers for r in store.reactions(a.comment_id))
         if len(others) >= 2 and not voted:
-            votable.append((q, others[: cfg.max_answers]))  # a posting race can leave more
+            votable.append((q, others))
     return votable
 
 
@@ -250,7 +252,7 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
             prompt = build_answer_prompt(q.text, _references(store, cfg, vectors, members, q.number, now))
             state.spent[q.author].append(now)
             try:
-                reply = generate(prompt, cfg, post)
+                reply, truncated = generate_reply(prompt, cfg, post)
             except ModelUnavailable as e:
                 if e.server_level:  # no fault of the question's
                     state.spent[q.author].pop()  # the entry appended just above
@@ -259,6 +261,8 @@ def serve_once(gh: GitHub, store: Store, cfg: Config, post, now: str, state: Ser
                     _cool(state.retry_after, q.number, now)
                     actions.append(Action("error", q.number, str(e)))
                 break  # any failure of the model server ends the cycle
+            if truncated and outgoing(reply).strip():  # with no text, the note would make an empty answer look full
+                reply += "\n[cut off at the length limit]"
             body, refusal = _checked(reply, cfg.answer_model)
             if refusal:
                 _cool(state.retry_after, q.number, now)

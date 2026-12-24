@@ -118,6 +118,7 @@ def test_the_reread_happens_after_the_model_and_just_before_posting(env):
     ("not_a_question", "it is no longer a question"),
     ("donated", "it is now donated"),
     ("expired", "it has expired"),
+    ("edited", "the question changed"),
 ])
 def test_recheck_before_posting(env, change, reason):
     # With no answers yet, only the viewer's own check can stop a second answer by the viewer.
@@ -136,6 +137,8 @@ def test_recheck_before_posting(env, change, reason):
             env.gh.issues[1]["body"] = render_question("question 1", donated=True)
         if change == "expired":
             env.gh.issues[1]["body"] = render_question("question 1", expires_days=1)
+        if change == "edited":
+            env.gh.issues[1]["body"] = render_question("another question")
 
     env.gh.on_list_comments(1, later)
     args = env.args | {"cfg": replace(env.cfg, vote_wait_hours=100)}  # two answers 48 hours old: no vote yet
@@ -177,7 +180,7 @@ def test_prompt_is_the_rules_then_the_question_then_the_references(env):
     assert prompt.startswith(ANSWER_RULES) and prompt.count(NOTE) == 2
     order = [prompt.index(part) for part in ("why?", NOTE, "old question", "old answer", "zzz")]
     assert order == sorted(order)
-    fits = 1200 - len("    zzz") - len("    ")  # a short question leaves the answer the rest of the budget
+    fits = 1200 - len("zzz")  # a short question leaves the answer the rest of the budget
     assert "b" * fits in prompt and "b" * (fits + 1) not in prompt
 
 
@@ -242,9 +245,9 @@ def test_long_texts_are_cut(env):
     env.post.set_all_vectors_equal()
     serve_once(**env.args)
     p = env.post.prompts[0]
-    assert "q" * 1996 in p and "q" * 1997 not in p  # each cap includes the four spaces of indentation
-    assert "r" * 296 in p and "r" * 297 not in p
-    assert "a" * 896 in p and "a" * 897 not in p
+    assert "q" * 2000 in p and "q" * 2001 not in p  # each cap is on the text before it is indented
+    assert "r" * 300 in p and "r" * 301 not in p
+    assert "a" * 900 in p and "a" * 901 not in p
 
 
 def test_bad_model_output_is_not_posted_and_not_retried(env):
@@ -494,3 +497,25 @@ def test_a_keyboard_interrupt_while_answering_is_not_caught(env):
     env.gh.on_list_comments(1, _raise(KeyboardInterrupt()))
     with pytest.raises(KeyboardInterrupt):
         cycle(env)
+
+
+def test_a_long_multi_line_question_keeps_its_last_lines():
+    question = "\n".join([f"line {n:02} {'x' * 12}" for n in range(79)] + ["the last line " + "y" * 26])
+    assert len(question) == 1699 and question.count("\n") == 79
+    indented = "\n".join("    " + line for line in question.split("\n"))
+    assert f"\nQuestion:\n{indented}\n" in build_answer_prompt(question, [])
+
+
+def test_an_answer_cut_off_at_the_length_limit_says_so(env):
+    env.question(1, author="ann"); env.question(2, author="bob")
+    env.post.reply_text("half an ans", cut_off=True)
+    env.post.reply_text("a whole one")
+    cycle(env)
+    cut, whole = (parse_post(c.body).text for c in env.gh.posted_comments)
+    assert cut == "half an ans\n[cut off at the length limit]" and whole == "a whole one"
+
+
+def test_a_cut_off_answer_with_no_text_is_still_empty(env):
+    env.question(1, author="ann")
+    env.post.reply_text("\u200b ", cut_off=True)
+    assert cycle(env) == [Action("error", 1, "empty answer")] and env.gh.posted_comments == []

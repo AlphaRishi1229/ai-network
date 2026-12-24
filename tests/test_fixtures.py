@@ -96,3 +96,10 @@ def test_fake_post_vote_reply_answers_vote_prompts_only(fake_post):
     for _ in range(2):
         assert fake_post("u/api/generate", {"prompt": VOTE_RULES + "q"}, 1) == {"response": "2"}
     assert fake_post("u/api/generate", {"prompt": "p"}, 1) == {"response": "model answer"}
+
+
+def test_fake_post_can_say_a_reply_was_cut_off(fake_post):
+    fake_post.reply_text("half", cut_off=True)
+    fake_post.reply_text("whole")
+    assert fake_post("u/api/generate", {"prompt": "p"}, 1) == {"response": "half", "done_reason": "length"}
+    assert fake_post("u/api/generate", {"prompt": "p"}, 1) == {"response": "whole", "done_reason": "stop"}

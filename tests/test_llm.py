@@ -10,7 +10,7 @@ import pytest
 import ainet.llm
 from ainet.llm import (
     CONTEXT_TOKENS, MAX_QUESTION_CHARS, MAX_REFERENCE_CHARS, MAX_REFERENCES,
-    ModelUnavailable, build_opener, default_post, embed, generate,
+    ModelUnavailable, build_opener, default_post, embed, generate, generate_reply,
 )
 
 
@@ -131,3 +131,13 @@ def test_fake_post(cfg, fake_post):
     fake_post.set_all_vectors_equal()
     assert embed("a", cfg, post=fake_post) == embed("b", cfg, post=fake_post)
     assert fake_post.prompts == ["p", "q", "r"]
+
+
+@pytest.mark.parametrize("reply, truncated", [
+    ({"response": " hi ", "done_reason": "length"}, True),
+    ({"response": " hi ", "done_reason": "stop"}, False),
+    ({"response": " hi "}, False),
+])
+def test_generate_reply_says_whether_the_text_was_cut_off(fake_post, cfg, reply, truncated):
+    fake_post.reply(reply)
+    assert generate_reply("p", cfg, post=fake_post) == ("hi", truncated)

@@ -472,8 +472,12 @@ def _serve(ctx: Context, args: argparse.Namespace) -> int:
     viewer = ctx.gh.viewer()
     if viewer not in ctx.gh.get_members():
         return _refuse(ctx, "You are not on the members list, so your answers would not count.")
+    embed("ainet", ctx.cfg, ctx.post)  # a broken set-up shows now, not as a line in every cycle
     if args.once:
-        print_actions(serve_once(ctx.gh, ctx.store, ctx.cfg, ctx.post, ctx.now, ServeState()), ctx.now, ctx.stdout)
+        actions = serve_once(ctx.gh, ctx.store, ctx.cfg, ctx.post, ctx.now, ServeState())
+        print_actions(actions, ctx.now, ctx.stdout)
+        if not actions:
+            print("nothing to do", file=ctx.stdout)
         return 0
     print(
         "serve posts your model's answers and votes without asking. Stop it with Ctrl-C.",
