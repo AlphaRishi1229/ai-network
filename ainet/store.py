@@ -17,6 +17,7 @@ class Question:
     expires_days: int
     closed: bool
     donated: bool  # from the question's own `donated: true` header line
+    qtype: str  # one of `format.QUESTION_TYPES`
 
 
 @dataclass(frozen=True)
@@ -45,7 +46,7 @@ class Reaction:
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS questions (
     number INTEGER PRIMARY KEY, author TEXT, created_at TEXT, title TEXT, text TEXT,
-    expires_days INTEGER, closed INTEGER, donated INTEGER);
+    expires_days INTEGER, closed INTEGER, donated INTEGER, qtype TEXT DEFAULT 'other');
 CREATE TABLE IF NOT EXISTS answers (
     comment_id INTEGER PRIMARY KEY, question_number INTEGER, author TEXT, created_at TEXT, updated_at TEXT,
     text TEXT, model TEXT, sources TEXT, donated INTEGER, reaction_sig TEXT);
@@ -75,11 +76,16 @@ class Store:
             raise sqlite3.OperationalError(f"cannot create the folder for {path}: {e.strerror}") from e
         self.db = sqlite3.connect(path)
         self.db.executescript(_SCHEMA)
+        try:  # a library made before types lacks the column; asking first would race another process
+            self.db.execute("ALTER TABLE questions ADD COLUMN qtype TEXT DEFAULT 'other'")
+        except sqlite3.OperationalError as e:
+            if "duplicate column" not in str(e):
+                raise
 
     # `with self.db` commits on success and rolls back on an exception. The `_` writers leave that to their caller.
 
     def _put_question(self, q: Question) -> None:
-        self.db.execute("INSERT OR REPLACE INTO questions VALUES (?,?,?,?,?,?,?,?)", astuple(q))
+        self.db.execute("INSERT OR REPLACE INTO questions VALUES (?,?,?,?,?,?,?,?,?)", astuple(q))
 
     def _put_answer(self, answer: Answer, reactions: list[Reaction] | None) -> None:
         self.db.execute("INSERT OR REPLACE INTO answers VALUES (?,?,?,?,?,?,?,?,?,?)", astuple(answer))

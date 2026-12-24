@@ -177,3 +177,19 @@ def test_a_thread_is_read_as_of_one_moment(tmp_path):
     assert store.thread(1) == (q, [a], store.reactions(10)) and refused
     store.db.set_trace_callback(None)
     assert store.thread(2) == (None, [], [])
+
+
+def test_a_library_made_before_types_still_opens_and_reads_other(tmp_path):
+    path = tmp_path / "library.db"
+    old = sqlite3.connect(path)
+    with old:
+        old.execute(
+            "CREATE TABLE questions (number INTEGER PRIMARY KEY, author TEXT, created_at TEXT, title TEXT, text TEXT,"
+            " expires_days INTEGER, closed INTEGER, donated INTEGER)"
+        )
+        old.execute("INSERT INTO questions VALUES (1, 'ann', '2026-12-20T00:00:00Z', 'Q: q', 'q', 90, 0, 0)")
+    old.close()
+    assert Store(path).question(1).qtype == "other"
+    store = Store(path)  # the column is there now: opening again changes nothing
+    add_q(store, 2, qtype="fix")
+    assert [q.qtype for q in store.questions()] == ["other", "fix"]

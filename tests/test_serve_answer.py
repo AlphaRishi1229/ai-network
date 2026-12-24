@@ -136,11 +136,11 @@ def test_recheck_before_posting(env, change, reason):
         if change == "not_a_question":
             env.gh.issues[1]["body"] = "never mind"
         if change == "donated":
-            env.gh.issues[1]["body"] = render_question("question 1", donated=True)
+            env.gh.issues[1]["body"] = render_question("question 1", qtype="other", donated=True)
         if change == "expired":
-            env.gh.issues[1]["body"] = render_question("question 1", expires_days=1)
+            env.gh.issues[1]["body"] = render_question("question 1", qtype="other", expires_days=1)
         if change == "edited":
-            env.gh.issues[1]["body"] = render_question("another question")
+            env.gh.issues[1]["body"] = render_question("another question", qtype="other")
 
     env.gh.on_list_comments(1, later)
     args = env.args | {"cfg": replace(env.cfg, vote_wait_hours=100)}  # two answers 48 hours old: no vote yet
@@ -151,7 +151,7 @@ def test_recheck_before_posting(env, change, reason):
 def test_recheck_falls_back_to_the_usual_expiry_as_sync_does(env):
     env.question(1, author="ann", age_hours=48)
     env.gh.on_list_comments(
-        1, lambda: env.gh.issues[1].update(body=render_question("question 1", expires_days=0))
+        1, lambda: env.gh.issues[1].update(body=render_question("question 1", qtype="other", expires_days=0))
     )
     assert answered(serve_once(**env.args)) == [1]
 
@@ -346,7 +346,7 @@ def test_an_entry_that_has_run_out_is_removed(env):
 
 def test_what_a_clock_that_was_ahead_wrote_is_dropped(env):
     env.question(1, author="ann")
-    env.gh.issues[1]["body"] = render_question("question 1", expires_days=365)  # still open six months ahead
+    env.gh.issues[1]["body"] = render_question("question 1", qtype="other", expires_days=365)  # still open six months ahead
     env.post.reply_text("  ")
     args = env.args | {"cfg": replace(env.cfg, daily_cap_per_asker=1)}
     serve_once(**(args | {"now": "2027-06-24T00:00:00Z"}))
