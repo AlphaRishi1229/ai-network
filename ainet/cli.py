@@ -1,6 +1,8 @@
 """The ainet command line."""
 
 import argparse
+import json
+import math
 import os
 import shutil
 import sys
@@ -11,12 +13,15 @@ from typing import TextIO
 from unicodedata import east_asian_width
 
 from ainet.config import Config, ConfigError, load_config
+from ainet.format import PostError, render_question, title_for
 from ainet.gh import GitHub, GitHubError
-from ainet.llm import ModelUnavailable, default_post
+from ainet.llm import MAX_QUESTION_CHARS, ModelUnavailable, default_post, embed
 from ainet.rank import counted, rank, scores
+from ainet.search import index_missing, nearest
+from ainet.secrets import find_secrets
 from ainet.store import Store
 from ainet.sync import sync
-from ainet.textsafe import clean_for_terminal
+from ainet.textsafe import clean_for_terminal, outgoing, safe_title
 
 
 @dataclass
@@ -53,9 +58,14 @@ def _indent(text: str, width: int) -> str:
     return "\n".join("  " + piece for line in lines for piece in _pieces(line, width))
 
 
+def _text_width() -> int:
+    """Screen columns left for indented text."""
+    return max(20, shutil.get_terminal_size(fallback=(80, 24)).columns) - 2
+
+
 def show_question(store: Store, number: int, now: str, out: TextIO) -> None:
     """Print a stored question and its answers, best first, and record the version of each answer shown."""
-    width = max(20, shutil.get_terminal_size(fallback=(80, 24)).columns) - 2  # less the indent
+    width = _text_width()
     question = store.question(number)
     answers = store.answers(number)
     reactions = [r for a in answers for r in store.reactions(a.comment_id)]
@@ -85,6 +95,20 @@ def show_question(store: Store, number: int, now: str, out: TextIO) -> None:
     print(clean_for_terminal("\n".join(lines)), file=out)
     for a in answers:
         store.set_meta(f"shown:{a.comment_id}", a.updated_at)
+
+
+def confirm(prompt: str, stdin: TextIO, stdout: TextIO) -> bool:
+    """True only when a person at a terminal types exactly `y`."""
+    if not stdin.isatty():
+        return False
+    print(prompt, end=" ", file=stdout, flush=True)
+    return stdin.readline().rstrip("\n") == "y"
+
+
+def show_preview(repo: str, login: str, title: str, bodies: list[str], out: TextIO) -> None:
+    """Print exactly what is about to be posted. The title and bodies must already have been through textsafe."""
+    lines = [f"Repository: {repo}", f"Posting as: {login}", f"Title: {title}", *bodies]
+    print("\n".join([*lines, "Everything you post is public and cannot be fully removed."]), file=out)
 
 
 def _stored(lookup, number: int):
@@ -161,8 +185,92 @@ def _verdict(ctx: Context, args: argparse.Namespace) -> int:
     return 0
 
 
+def _show_matches(ctx: Context, matches: list[tuple[int, float]]) -> None:
+    width, members = _text_width(), ctx.store.members()
+    for number, similarity in matches:
+        question = ctx.store.question(number)
+        header = f"{number}: similarity {similarity:.2f}, asked by {question.author}, {question.created_at[:10]}"
+        print(clean_for_terminal(header), file=ctx.stdout)
+        answers = ctx.store.answers(number)
+        reactions = [r for a in answers for r in ctx.store.reactions(a.comment_id)]
+        if not answers:
+            print("  no answer yet", file=ctx.stdout)
+            continue
+        lines = _indent(rank(answers, reactions, members)[0].text, width).split("\n")
+        if len(lines) > 3:
+            lines[3:] = ["  ..."]
+        print("\n".join(lines), file=ctx.stdout)
+
+
+def _search_and_post(ctx: Context, title: str, body: str, matches: list[tuple[int, float]], entry: dict) -> int:
+    """Offer the matches, else offer to post. Record in `entry` what happened."""
+    if matches:
+        _show_matches(ctx, matches)
+        print("Use one of these? [number / n]", end=" ", file=ctx.stdout, flush=True)
+        choice = ctx.stdin.readline().strip()
+        for number, _ in matches:
+            if choice == str(number):
+                entry.update(outcome="matched", question=number, answered=bool(ctx.store.answers(number)))
+                show_question(ctx.store, number, ctx.now, ctx.stdout)
+                return 0
+    login = ctx.gh.viewer()
+    show_preview(ctx.cfg.repo, login, title, [body], ctx.stdout)
+    if login not in ctx.store.members():
+        print("You are not on the members list, so volunteers will not answer this.", file=ctx.stdout)
+    if not confirm("Post? [y/N]", ctx.stdin, ctx.stdout):
+        if not ctx.stdin.isatty():
+            return _refuse(ctx, "Refusing to post: confirmation needs a terminal.")
+        return 0
+    entry["outcome"] = "failed"  # stands unless the call returns
+    number = ctx.gh.create_question(title, body)
+    entry.update(outcome="posted", question=number)
+    print(f"Posted question {number}.", file=ctx.stdout)
+    return 0
+
+
+def _ask(ctx: Context, args: argparse.Namespace) -> int:
+    text = outgoing(args.text.strip())
+    if not text.strip():
+        return _refuse(ctx, "The question is blank.")
+    if len(text) > MAX_QUESTION_CHARS:
+        return _refuse(ctx, f"The question is longer than {MAX_QUESTION_CHARS} characters.")
+    title = safe_title(title_for(text))
+    try:
+        body = render_question(text, expires_days=ctx.cfg.expiry_days)
+    except PostError:
+        return _refuse(ctx, "The question has too many backticks in a row to be posted.")
+    found = find_secrets(title + "\n" + body)
+    if found and not args.allow_flagged:
+        return _refuse(
+            ctx,
+            f"This looks like it holds a secret ({', '.join(found)})."
+            " Check the text, then add --allow-flagged to continue.",
+        )
+
+    sync(ctx.gh, ctx.store, ctx.now)
+    index_missing(ctx.store, ctx.cfg, ctx.post)
+    vec = embed(text, ctx.cfg, ctx.post)
+    matches = nearest(vec, ctx.store, ctx.cfg, ctx.now)
+    closest = nearest(vec, ctx.store, ctx.cfg, ctx.now, k=1, min_similarity=-math.inf)
+    entry = {
+        "ts": ctx.now, "outcome": "declined", "question": None, "answered": None,
+        "top_similarity": closest[0][1] if closest else None,
+    }
+    try:
+        return _search_and_post(ctx, title, body, matches, entry)
+    finally:  # exactly one line, however the rest went
+        ctx.cfg.asks_log.parent.mkdir(parents=True, exist_ok=True)
+        with ctx.cfg.asks_log.open("a", encoding="utf-8") as log:
+            log.write(json.dumps(entry) + "\n")
+
+
 # name: (function, help, [(argument, add_argument keywords)])
 COMMANDS = {
+    "ask": (
+        _ask,
+        "look for an answer, then offer to post the question",
+        [("--allow-flagged", {"action": "store_true", "help": "continue although it looks like a secret"}), ("text", {})],
+    ),
     "sync": (_sync, "refresh your copy of the board", []),
     "check": (_check, "show a question and its answers", [("number", {"type": int})]),
     "verdict": (

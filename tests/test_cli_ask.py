@@ -1,0 +1,170 @@
+import dataclasses
+import io
+
+import pytest
+from conftest import NOW, FakePost, Stdin
+
+from ainet.cli import confirm
+from ainet.format import parse_post
+from ainet.gh import GitHubError
+from ainet.llm import ModelUnavailable
+from ainet.search import cosine
+
+
+def test_no_post_without_y(env):
+    env.stdin("\n"); assert env.run("ask", "new question") == 0 and env.gh.created == []
+    assert (env.asks()[-1]["outcome"], env.asks()[-1]["question"]) == ("declined", None)
+
+
+def test_post_after_y(env):
+    env.stdin("y\n"); assert env.run("ask", "how do I use @dataclass and #12\x1b[2J") == 0
+    title, body = env.gh.created[0]
+    assert parse_post(body).text == "how do I use @dataclass and #12[2J" and "\n```" in body          # verbatim, fenced
+    assert "@\u200bdataclass" in title and "o/r" in env.out() and "cannot be fully removed" in env.out()
+    assert env.asks()[-1]["outcome"] == "posted" and "@dataclass" in env.post.calls[-1][1]["input"]
+
+
+def test_piped_y_is_refused(env):
+    env.stdin("y\n", tty=False)
+    assert env.run("ask", "new question") == 1 and env.gh.created == [] and "needs a terminal" in env.out() + env.err()
+    assert env.asks()[-1]["outcome"] == "declined"
+
+
+def test_choosing_a_match_posts_nothing_shows_it_and_logs_it(env):
+    env.library_entry("what colour is an apple", "red or green", number=7); env.stdin("7\n")
+    assert env.run("ask", "what colour is an apple") == 0 and env.gh.created == []
+    assert "red or green" in env.out() and f"id {env.comment_id(7, 'bob')}" in env.out()
+    last = env.asks()[-1]
+    assert (last["outcome"], last["question"], last["answered"]) == ("matched", 7, True) and last["top_similarity"] > 0.99
+
+
+def test_miss_logs_the_nearest_similarity_even_below_the_threshold(env):
+    env.library_entry("unrelated", "x", number=7); env.stdin("\n"); env.run("ask", "new question")
+    # The brief had `0 <=`, but the fake vectors of these two texts point slightly apart (cosine below zero).
+    expected = cosine(FakePost.vector("new question"), env.vector_of(7))
+    assert env.asks()[-1]["top_similarity"] == pytest.approx(expected) and expected < 0.5
+    assert "Use one of these" not in env.out()
+
+
+def test_empty_library_logs_null_similarity(env):
+    env.stdin("\n"); env.run("ask", "new question"); assert env.asks()[-1]["top_similarity"] is None
+
+
+@pytest.mark.parametrize("text", ["   ", "\x1b \x00", "x" * 2001, "see " + "`" * 33])
+def test_blank_too_long_and_unpostable_are_refused_before_any_call(env, text):
+    assert env.run("ask", text) == 1 and env.gh.calls == [] and env.post.calls == [] and env.asks() == []
+    assert env.err().count("\n") == 1
+
+
+def test_the_backtick_refusal_says_why(env):
+    env.run("ask", "see " + "`" * 33)
+    assert "too many backticks in a row" in env.err()
+
+
+def test_the_longest_allowed_question_is_accepted(env):
+    env.stdin("\n")
+    assert env.run("ask", "x" * 2000) == 0
+
+
+def test_flagged_question_needs_the_flag_and_still_needs_y(env):
+    q = "why does password = hunter2hunter2 fail"
+    assert env.run("ask", q) == 1 and env.gh.created == [] and "hunter2" not in env.out() + env.err()
+    assert "assignment" in env.err() and "--allow-flagged" in env.err() and env.err().count("\n") == 1
+    assert env.gh.calls == [] and env.post.calls == [] and env.asks() == []
+    env.stdin("\n"); assert env.run("ask", "--allow-flagged", q) == 0 and env.gh.created == []
+    env.stdin("y\n"); env.run("ask", "--allow-flagged", q); assert len(env.gh.created) == 1
+
+
+def test_non_member_is_warned(env):
+    env.gh.members = {"ann"}; env.stdin("\n"); env.run("ask", "new question")
+    assert "You are not on the members list, so volunteers will not answer this." in env.out()
+
+
+def test_failed_post_is_logged(env):
+    env.gh.fail_on("create_question"); env.stdin("y\n")
+    assert env.run("ask", "new question") == 1 and env.asks()[-1]["outcome"] == "failed"
+    assert env.err() == "ainet: boom\n" and len(env.asks()) == 1 and env.asks()[-1]["question"] is None
+
+
+def test_model_down_is_one_line_and_exit_1(env):
+    env.post.fail_once(ModelUnavailable("start Ollama")); assert env.run("ask", "anything") == 1 and env.err().count("\n") == 1
+
+
+def test_preview_shows_exactly_what_is_posted_and_as_whom(env):
+    env.stdin("y\n"); env.run("ask", "  ping @bob about #3  ")
+    title, body = env.gh.created[0]
+    out = env.out()
+    assert f"Title: {title}\n" in out and body in out and "Repository: o/r\n" in out and "Posting as: me\n" in out
+    assert "Everything you post is public and cannot be fully removed." in out and "Post? [y/N]" in out
+    assert "not on the members list" not in out
+    assert parse_post(body).text == "ping @bob about #3"
+    assert f"Posted question {max(env.gh.issues)}." in out and env.asks()[-1]["question"] == max(env.gh.issues)
+
+
+def test_the_configured_expiry_is_posted(env):
+    env.cfg = dataclasses.replace(env.cfg, expiry_days=30)
+    env.stdin("y\n"); env.run("ask", "new question")
+    assert parse_post(env.gh.created[0][1]).fields["expires-days"] == "30"
+
+
+@pytest.mark.parametrize("line", ["Y", "yes", " y", "y ", "n", ""])
+def test_only_an_exact_y_confirms(line):
+    assert confirm("Post?", Stdin(line + "\n", True), io.StringIO()) is False
+
+
+def test_confirm_needs_a_terminal():
+    out = io.StringIO()
+    assert confirm("Post?", Stdin("y\n", True), out) is True and out.getvalue() == "Post? "
+    assert confirm("Post?", Stdin("y\n", False), io.StringIO()) is False
+
+
+def test_matches_are_listed_with_their_best_answer(env):
+    env.question(7, author="ann", text="same", answers=2, answer_texts={"cat": "best\x1b[2J\n2\n3\n4\n5"})
+    env.question(8, author="dan", text="same")
+    env.gh.add_reaction(env.comment_id(7, "cat"), "eve", "+1")
+    env.post.set_all_vectors_equal(); env.stdin("n\n")
+    env.run("ask", "new question")
+    out = env.out()
+    assert "7: similarity 1.00, asked by ann, 2026-12-23\n  best[2J\n  2\n  3\n  ...\n" in out
+    assert "answer by bob" not in out
+    assert "8: similarity 1.00, asked by dan, 2026-12-23\n  no answer yet\n" in out
+    assert "Use one of these? [number / n]" in out
+
+
+def test_at_most_three_matches_and_other_numbers_mean_no(env):
+    for number in (1, 2, 3, 4):
+        env.question(number)
+    env.post.set_all_vectors_equal(); env.stdin("4\n", "\n")
+    assert env.run("ask", "new question") == 0 and env.gh.created == []
+    assert env.out().count("similarity") == 3 and "4: similarity" not in env.out()
+    assert env.asks()[-1]["outcome"] == "declined" and env.asks()[-1]["top_similarity"] == pytest.approx(1)
+
+
+def test_expired_questions_are_neither_listed_nor_measured(env):
+    env.question(7, text="old one", age_hours=91 * 24); env.stdin("\n")
+    env.run("ask", "old one")
+    assert "Use one of these" not in env.out() and env.asks()[-1]["top_similarity"] is None
+
+
+def test_choosing_an_unanswered_match_without_a_terminal(env):
+    env.question(7, text="same"); env.stdin("7\n", tty=False)
+    assert env.run("ask", "same") == 0 and env.gh.created == []
+    assert (env.asks()[-1]["outcome"], env.asks()[-1]["answered"]) == ("matched", False)
+
+
+def test_the_question_is_embedded_once(env):
+    env.question(7); env.stdin("\n"); env.run("ask", "new question")
+    assert [call[1]["input"] for call in env.post.calls].count("new question") == 1
+
+
+def test_the_log_gets_one_complete_line_per_ask_in_a_new_folder(env, tmp_path):
+    env.cfg = dataclasses.replace(env.cfg, asks_log=tmp_path / "new" / "deeper" / "asks.jsonl")
+    env.stdin("\n"); env.run("ask", "one"); env.stdin("\n"); env.run("ask", "two")
+    line = {"ts": NOW, "outcome": "declined", "question": None, "answered": None, "top_similarity": None}
+    assert env.asks() == [line, line]
+
+
+def test_a_failure_after_the_search_is_still_logged(env):
+    env.gh.fail_on("viewer", GitHubError("no login"))
+    assert env.run("ask", "new question") == 1 and env.gh.created == []
+    assert [a["outcome"] for a in env.asks()] == ["declined"]
