@@ -1,4 +1,5 @@
 import inspect
+import sqlite3
 
 import pytest
 from conftest import NOW
@@ -6,7 +7,7 @@ from conftest import NOW
 import ainet.sync
 from ainet.format import parse_post, render_answer, render_question
 from ainet.gh import GitHubError
-from ainet.store import Reaction
+from ainet.store import Reaction, Store
 from ainet.sync import sync
 
 T1, T2, T3 = NOW, "2026-12-24T00:10:00Z", "2026-12-24T02:00:00Z"
@@ -179,22 +180,98 @@ def test_comment_without_a_reactions_object_counts_as_no_reactions(fake_gh, stor
     assert store.answer(10).reaction_sig == '{"+1": 0, "-1": 0, "rocket": 0}' and not fetches(fake_gh)
 
 
-def test_answer_is_saved_once_after_its_reactions_are_fetched(fake_gh, store, monkeypatch):
+def test_reactions_are_fetched_before_anything_is_written(fake_gh, store, monkeypatch):
     fake_gh.add_issue(1, "ann", Q("q"))
     fake_gh.add_comment(1, 10, "cat", A("a"))
     fake_gh.add_reaction(10, "dan", "+1")
-    save = store.save_answer
+    apply = store.apply_sync
 
-    def spy(answer, reactions=None):
-        fake_gh.calls.append(("save_answer", [r.user for r in reactions]))
-        save(answer, reactions)
+    def spy(members, questions, answers, *gone):
+        fake_gh.calls.append(("apply_sync", [r.user for _, reactions in answers for r in reactions]))
+        return apply(members, questions, answers, *gone)
 
-    monkeypatch.setattr(store, "save_answer", spy)
+    monkeypatch.setattr(store, "apply_sync", spy)
     sync(fake_gh, store, T1)
-    assert [c for c in fake_gh.calls if c[0] in ("list_reactions", "save_answer")] == [
-        ("list_reactions", 10),
-        ("save_answer", ["dan"]),
-    ]
+    assert fake_gh.calls[-2:] == [("list_reactions", 10), ("apply_sync", ["dan"])]
+
+
+def changed_board(fake_gh, store):
+    """A synced store, then a board on which the members and every kind of post have changed."""
+    fake_gh.add_issue(1, "ann", Q("q1"))
+    fake_gh.add_issue(2, "cat", Q("q2"))
+    fake_gh.add_comment(2, 20, "dan", A("a"))
+    fake_gh.add_issue(3, "ann", Q("q3"))
+    fake_gh.add_comment(3, 30, "bob", A("b"))
+    fake_gh.add_reaction(30, "eve", "+1")
+    sync(fake_gh, store, T1)
+    fake_gh.members = fake_gh.members - {"cat"}
+    fake_gh.delete_issue(1)
+    fake_gh.edit_comment(30, A("b, edited"), updated_at=T2)
+    fake_gh.add_reaction(30, "zed", "rocket")
+    fake_gh.add_issue(4, "bob", Q("q4"))
+    fake_gh.add_comment(4, 40, "ann", A("c"))
+    fake_gh.add_reaction(40, "eve", "-1")
+    fake_gh.calls.clear()
+
+
+@pytest.mark.parametrize(
+    "method, nth",
+    [("get_members", 1), ("list_questions", 1), ("list_all_comments", 1), ("list_reactions", 1), ("list_reactions", 2)],
+)
+def test_a_failed_sync_changes_nothing_at_all(fake_gh, store, monkeypatch, method, nth):
+    changed_board(fake_gh, store)
+    before = list(store.db.iterdump())
+    if nth == 1:
+        fake_gh.fail_on(method)
+    else:
+        real = fake_gh.list_reactions
+
+        def fail_the_next_one(comment_id):
+            found = real(comment_id)
+            fake_gh.fail_on(method)
+            return found
+
+        monkeypatch.setattr(fake_gh, method, fail_the_next_one)
+    with pytest.raises(GitHubError):
+        sync(fake_gh, store, T2)
+    assert [c[0] for c in fake_gh.calls].count(method) == nth
+    assert list(store.db.iterdump()) == before
+
+
+def test_another_connection_sees_all_of_a_sync_or_none_of_it(fake_gh, tmp_path):
+    store = Store(tmp_path / "library.db")
+    changed_board(fake_gh, store)
+    other = sqlite3.connect(tmp_path / "library.db")
+
+    def seen():
+        tables = ("meta", "questions", "answers", "reactions")
+        return [other.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall() for table in tables]
+
+    old, statements, views = seen(), [], []
+
+    def trace(sql):  # runs before each statement
+        statements.append(sql.strip())
+        views.append(seen())
+
+    store.db.set_trace_callback(trace)
+    sync(fake_gh, store, T2)
+    store.db.set_trace_callback(None)
+    assert statements.count("COMMIT") == 1 and statements.count("BEGIN IMMEDIATE") == 1
+    assert all(view == old for view in views) and seen() != old
+
+
+@pytest.mark.parametrize("header", ["created_at", "date", "updated_at"])
+def test_a_body_cannot_set_the_date(fake_gh, store, header):
+    question, answer = (
+        f"<!-- ainet:{kind} v1 -->\n```text\n{header}: 1999-01-01T00:00:00Z\n\n---\nx\n```"
+        for kind in ("question", "answer")
+    )
+    assert parse_post(answer).fields[header] == "1999-01-01T00:00:00Z"  # read, then ignored
+    fake_gh.add_issue(1, "ann", question)
+    fake_gh.add_comment(1, 10, "cat", answer)
+    sync(fake_gh, store, T1)
+    assert store.question(1).created_at == "2026-12-20T00:00:00Z"
+    assert (store.answer(10).created_at, store.answer(10).updated_at) == ("2026-12-20T01:00:00Z",) * 2
 
 
 def test_failed_reaction_fetch_is_retried(fake_gh, store):

@@ -73,18 +73,44 @@ class Store:
         self.db = sqlite3.connect(path)
         self.db.executescript(_SCHEMA)
 
-    # `with self.db` commits on success and rolls back on an exception.
+    # `with self.db` commits on success and rolls back on an exception. The `_` writers leave that to their caller.
+
+    def _put_question(self, q: Question) -> None:
+        self.db.execute("INSERT OR REPLACE INTO questions VALUES (?,?,?,?,?,?,?,?)", astuple(q))
+
+    def _put_answer(self, answer: Answer, reactions: list[Reaction] | None) -> None:
+        self.db.execute("INSERT OR REPLACE INTO answers VALUES (?,?,?,?,?,?,?,?,?,?)", astuple(answer))
+        if reactions is not None:
+            self.db.execute("DELETE FROM reactions WHERE comment_id = ?", (answer.comment_id,))
+            self.db.executemany("INSERT OR REPLACE INTO reactions VALUES (?,?,?,?)", map(astuple, reactions))
+
+    def _put_meta(self, key: str, value: str) -> None:
+        self.db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, value))
 
     def upsert_question(self, q: Question) -> None:
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO questions VALUES (?,?,?,?,?,?,?,?)", astuple(q))
+            self._put_question(q)
 
     def save_answer(self, answer: Answer, reactions: list[Reaction] | None = None) -> None:
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO answers VALUES (?,?,?,?,?,?,?,?,?,?)", astuple(answer))
-            if reactions is not None:
-                self.db.execute("DELETE FROM reactions WHERE comment_id = ?", (answer.comment_id,))
-                self.db.executemany("INSERT OR REPLACE INTO reactions VALUES (?,?,?,?)", map(astuple, reactions))
+            self._put_answer(answer, reactions)
+
+    def apply_sync(
+        self, members: set[str], questions: list[Question], answers: list[tuple[Answer, list[Reaction] | None]],
+        gone_questions: set[int], gone_comments: set[int],
+    ) -> tuple[int, int]:
+        """Write what one sync read, in one transaction: another connection sees all of it or none.
+
+        Return (questions, answers) removed. Reactions of None keep those stored.
+        """
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self._put_meta("members", "\n".join(sorted(members)))
+            for question in questions:
+                self._put_question(question)
+            for answer, reactions in answers:
+                self._put_answer(answer, reactions)
+            return self._delete(gone_questions, gone_comments)
 
     def question(self, number: int) -> Question | None:
         row = self.db.execute("SELECT * FROM questions WHERE number = ?", (number,)).fetchone()
@@ -137,7 +163,7 @@ class Store:
 
     def set_meta(self, key: str, value: str) -> None:
         with self.db:
-            self.db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, value))
+            self._put_meta(key, value)
 
     def members(self) -> set[str]:
         return set((self.get_meta("members") or "").split())
@@ -148,18 +174,21 @@ class Store:
 
     def delete_missing(self, question_numbers: set[int], comment_ids: set[int]) -> tuple[int, int]:
         """Remove these posts and everything attached to them. Return (questions, answers) removed."""
-        questions = answers = 0
         with self.db:
-            for number in question_numbers:
-                self.db.execute(
-                    "DELETE FROM reactions WHERE comment_id IN"
-                    " (SELECT comment_id FROM answers WHERE question_number = ?)",
-                    (number,),
-                )
-                answers += self.db.execute("DELETE FROM answers WHERE question_number = ?", (number,)).rowcount
-                questions += self.db.execute("DELETE FROM questions WHERE number = ?", (number,)).rowcount
-                self.db.execute("DELETE FROM embeddings WHERE question_number = ?", (number,))
-            for comment_id in comment_ids:
-                self.db.execute("DELETE FROM reactions WHERE comment_id = ?", (comment_id,))
-                answers += self.db.execute("DELETE FROM answers WHERE comment_id = ?", (comment_id,)).rowcount
+            return self._delete(question_numbers, comment_ids)
+
+    def _delete(self, question_numbers: set[int], comment_ids: set[int]) -> tuple[int, int]:
+        questions = answers = 0
+        for number in question_numbers:
+            self.db.execute(
+                "DELETE FROM reactions WHERE comment_id IN"
+                " (SELECT comment_id FROM answers WHERE question_number = ?)",
+                (number,),
+            )
+            answers += self.db.execute("DELETE FROM answers WHERE question_number = ?", (number,)).rowcount
+            questions += self.db.execute("DELETE FROM questions WHERE number = ?", (number,)).rowcount
+            self.db.execute("DELETE FROM embeddings WHERE question_number = ?", (number,))
+        for comment_id in comment_ids:
+            self.db.execute("DELETE FROM reactions WHERE comment_id = ?", (comment_id,))
+            answers += self.db.execute("DELETE FROM answers WHERE comment_id = ?", (comment_id,)).rowcount
         return questions, answers

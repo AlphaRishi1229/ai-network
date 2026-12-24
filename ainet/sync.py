@@ -40,30 +40,30 @@ def _reactions(gh: GitHub, comment_id: int) -> list[Reaction]:
 
 
 def sync(gh: GitHub, store: Store, now: str) -> SyncResult:
+    # Fetch: read everything into memory and write nothing, so a GitHubError leaves the store as it was.
     members = gh.get_members()
-    store.set_meta("members", "\n".join(sorted(members)))
     # shortcut: lists the whole board on every sync, fine below about 2,000 posts; switch to incremental listing after that
     issues = gh.list_questions()
     comments = gh.list_all_comments()
 
-    questions, answers = set(), set()
+    questions: list[Question] = []
     for issue in issues:
         if not (found := _member_post(issue, members, "question")):
             continue
         author, post = found
-        number = issue["number"]
-        store.upsert_question(
+        questions.append(
             Question(
-                number, author, issue["created_at"], issue["title"], post.text,
+                issue["number"], author, issue["created_at"], issue["title"], post.text,
                 expires_days(post.fields.get("expires-days", "")),
                 issue["state"] == "closed", post.fields.get("donated") == "true",
             )
         )
-        questions.add(number)
+    numbers = {q.number for q in questions}
 
+    answers: list[tuple[Answer, list[Reaction] | None]] = []
     for comment in comments:
         url = re.search(r"/issues/([0-9]+)\Z", comment["issue_url"])
-        if not url or int(url[1]) not in questions or not (found := _member_post(comment, members, "answer")):
+        if not url or int(url[1]) not in numbers or not (found := _member_post(comment, members, "answer")):
             continue
         author, post = found
         comment_id = comment["id"]
@@ -81,12 +81,12 @@ def sync(gh: GitHub, store: Store, now: str) -> SyncResult:
             reactions = None  # unchanged: keep what is stored
         else:
             reactions = _reactions(gh, comment_id)
-        store.save_answer(answer, reactions)
-        answers.add(comment_id)
+        answers.append((answer, reactions))
+    ids = {answer.comment_id for answer, _ in answers}
 
-    # Reached only when every GitHub call above succeeded.
-    removed = store.delete_missing(
-        {q.number for q in store.questions()} - questions,
-        {a.comment_id for a in store.all_answers()} - answers,
-    )
-    return SyncResult(len(questions), len(answers), removed)
+    gone_questions = {q.number for q in store.questions()} - numbers
+    gone_comments = {a.comment_id for a in store.all_answers()} - ids
+
+    # Apply: the only write, reached only when every GitHub call above succeeded.
+    removed = store.apply_sync(members, questions, answers, gone_questions, gone_comments)
+    return SyncResult(len(numbers), len(ids), removed)

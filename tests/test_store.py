@@ -42,6 +42,16 @@ def test_save_answer_is_one_transaction(store):
     assert store.answer(10) == a and [r.user for r in store.reactions(10)] == ["ann"]
 
 
+def test_apply_sync_is_all_or_nothing(store):
+    add_q(store, 1)
+    a = add_a(store, 10, 1, reactions=[("ann", "+1")])
+    before = list(store.db.iterdump())
+    unstorable = Reaction(10, "cat", "rocket", object())
+    with pytest.raises(Exception):
+        store.apply_sync({"ann"}, [store.question(1)], [(replace(a, text="edited"), [unstorable])], set(), {10})
+    assert list(store.db.iterdump()) == before
+
+
 def test_rows_come_back_as_they_were_saved(store):
     q = add_q(store, 1, donated=True)
     a = add_a(store, 10, 1, donated=True, updated_at="2026-12-22T00:00:00Z")
