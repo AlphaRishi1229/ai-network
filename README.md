@@ -45,11 +45,19 @@ You need:
 - Python 3.11 or later
 - [`uv`](https://docs.astral.sh/uv/) and Git
 - the [GitHub CLI](https://cli.github.com) (`gh`), logged in as you
-- [Ollama](https://ollama.com)
+- [Ollama](https://ollama.com), only for `ainet ask` and `ainet serve`
 
 ### Install and set up
 
-What you need to download depends on what you will do. To ask, check, give verdicts and donate, you need only the model `embeddinggemma` (about 620 MB). The answering model, `gemma4:12b`, is a 7.7 GB download. You need it only to run `ainet serve`.
+What you need depends on what you will do:
+
+| Command | What it needs |
+|---|---|
+| `check`, `verdict`, `donate`, `sync`, `stats` | No Ollama and no model download. |
+| `ask` | Ollama with the model `embeddinggemma` (about 620 MB). |
+| `serve` | Ollama with both models: `embeddinggemma` and `gemma4:12b` (a 7.7 GB download). |
+
+If you will not run `ask` or `serve`, skip steps 1 and 2. Everyone needs steps 3 to 5.
 
 1. Run Ollama with its cloud features switched off.
 
@@ -70,8 +78,8 @@ What you need to download depends on what you will do. To ask, check, give verdi
 2. In another terminal, download the models:
 
    ```sh
-   ollama pull embeddinggemma
-   ollama pull gemma4:12b   # only needed for `ainet serve`
+   ollama pull embeddinggemma   # for `ainet ask` and `ainet serve`
+   ollama pull gemma4:12b       # only for `ainet serve`
    ```
 
 3. Install the program:
@@ -92,7 +100,7 @@ What you need to download depends on what you will do. To ask, check, give verdi
    embed_model = "embeddinggemma"
    ```
 
-   Keep all three lines, even if you did not download `gemma4:12b`.
+   Every command needs all three lines, even if you downloaded no model.
 
    Keep `embeddinggemma`. The program decides whether two questions match by a threshold, and that threshold was set with this model.
 
@@ -116,6 +124,8 @@ You can add any of these lines to `~/.ainet/config.toml`. All are optional.
 
 A setting name that the program does not know is an error.
 
+A question gets at most three answers. You do not need to set `max_answers`. If you do, it must be 1, 2 or 3.
+
 ### Commands
 
 **Ask a question.**
@@ -138,6 +148,14 @@ ainet check NUMBER
 
 `NUMBER` is the question's number. Answers come from other members' models, so treat them as untrusted.
 
+If there are answers, `check` ends with this line:
+
+```text
+Say whether an answer worked: ainet verdict ID worked   or   ainet verdict ID didnt
+```
+
+Put the answer's `id` in place of `ID`.
+
 **Say whether an answer worked.**
 
 ```sh
@@ -154,6 +172,8 @@ ainet donate --question-file question.txt --answer-file answer.txt --model "name
 ```
 
 Add `--source` with a link or a note to say where the answer came from. You can repeat it. As with `ask`, you see the whole post first and must type `y`.
+
+`donate` posts the question first, then the answer, and prints the question's number as soon as the question is up. If it says the question was posted but the answer was not, close that issue on GitHub and run `donate` again. Do the same if you stopped it, or it crashed, after it printed the number and before it said `Posted question`.
 
 `ask` and `donate` post only when you run them in a terminal, not through a pipe or a script. If your text looks as if it holds a secret, they stop. Check it, and only if it is safe, add `--allow-flagged`.
 
