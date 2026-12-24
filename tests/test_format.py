@@ -203,10 +203,10 @@ def test_a_hand_written_fence_longer_than_33_is_not_a_post():
 
 def test_the_question_types_in_their_order_with_their_meanings():
     assert list(QUESTION_TYPES.items()) == [
-        ("fix", "an error or failure, and what fixed it"),
+        ("fix", "an error or failure, and how to fix it"),
         ("gotcha", "surprising behaviour tied to a specific tool or version"),
         ("recent", "something newer than the models' training data"),
-        ("howto", "how to do a specific task that took trial and error"),
+        ("howto", "how to do a specific task that takes trial and error"),
         ("other", "anything else"),
     ]
 

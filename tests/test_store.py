@@ -193,3 +193,18 @@ def test_a_library_made_before_types_still_opens_and_reads_other(tmp_path):
     store = Store(path)  # the column is there now: opening again changes nothing
     add_q(store, 2, qtype="fix")
     assert [q.qtype for q in store.questions()] == ["other", "fix"]
+
+
+def test_an_old_library_that_cannot_be_upgraded_is_an_error_not_a_silent_pass(tmp_path):
+    path = tmp_path / "library.db"
+    db = sqlite3.connect(path)
+    db.execute("CREATE TABLE questions (number INTEGER PRIMARY KEY)")
+    db.commit()
+    db.close()
+    path.chmod(0o444)
+    tmp_path.chmod(0o555)  # SQLite also needs to write beside the file
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            Store(path)
+    finally:
+        tmp_path.chmod(0o755)

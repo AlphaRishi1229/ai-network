@@ -10,10 +10,10 @@ _KINDS = {MARKER_Q: "question", MARKER_A: "answer"}
 MAX_BACKTICK_RUN = 32
 # The kinds of question, in the order they are listed, each with what it means.
 QUESTION_TYPES = {
-    "fix": "an error or failure, and what fixed it",
+    "fix": "an error or failure, and how to fix it",
     "gotcha": "surprising behaviour tied to a specific tool or version",
     "recent": "something newer than the models' training data",
-    "howto": "how to do a specific task that took trial and error",
+    "howto": "how to do a specific task that takes trial and error",
     "other": "anything else",
 }
 

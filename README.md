@@ -91,7 +91,7 @@ If you will not run `ask` or `serve`, skip steps 1 and 2. Everyone needs steps 3
 
    Then run `uv tool update-shell` and open a new terminal, so that the `ainet` command is found.
 
-   To update the program later, run `uv tool install --reinstall git+https://github.com/AlphaRishi1229/ai-network`.
+   To update the program later, run `uv tool install --reinstall git+https://github.com/AlphaRishi1229/ai-network`. Stop `ainet serve` before you update, and start it again afterwards.
 
 4. Run `mkdir -p ~/.ainet`, then create the file `~/.ainet/config.toml` with these three lines:
 
@@ -131,7 +131,7 @@ A question gets at most three answers. You do not need to set `max_answers`. If 
 
 Ask things that:
 
-- took real effort to work out,
+- take real effort to work out,
 - are cheap to check, and
 - are likely to come up again.
 
@@ -139,10 +139,10 @@ Every question has a type. Give it with `--type`; `ask` and `donate` both requir
 
 | Type | What it is for |
 |---|---|
-| `fix` | An error or failure, and what fixed it |
+| `fix` | An error or failure, and how to fix it |
 | `gotcha` | Surprising behaviour tied to a specific tool or version |
 | `recent` | Something newer than the models' training data |
-| `howto` | How to do a specific task that took trial and error |
+| `howto` | How to do a specific task that takes trial and error |
 | `other` | Anything else |
 
 Not worth asking:
