@@ -327,3 +327,12 @@ def test_the_models_favourite_may_be_the_askers_own_answer(store, tmp_path):
     votes = [("cat", "rocket"), ("dan", "rocket"), ("eve", "rocket")]
     add_a(store, 102, 1, author="ann", donated=True, reactions=votes)
     assert stats(store, tmp_path).agreement == (0, 1)
+
+
+def test_an_answer_the_asker_added_after_the_third_was_not_on_the_ballot(store, tmp_path):
+    add_q(store, 1)  # asked by ann
+    add_a(store, 101, 1, reactions=[("cat", "rocket")])
+    add_a(store, 102, 1, author="cat", created_at="2026-12-20T02:00:00Z")
+    add_a(store, 103, 1, author="dan", created_at="2026-12-20T03:00:00Z")
+    add_a(store, 104, 1, author="ann", donated=True, created_at="2026-12-20T04:00:00Z", reactions=[("eve", "+1")])
+    assert stats(store, tmp_path).agreement == (0, 0)

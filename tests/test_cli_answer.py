@@ -120,7 +120,16 @@ def test_an_answer_already_there_is_not_posted_again(env, tmp_path):
 
 
 def test_a_different_second_answer_is_allowed(env, tmp_path):
-    env.question(1, author="me", answer_authors=["me"])
+    env.question(1, author="me")
+    for text in ("A.", "B."):
+        env.stdin("y")
+        assert answer(env, tmp_path, text=text) == 0
+    assert [parse_post(c.body).text for c in env.gh.posted_comments] == ["A.", "B."]
+
+
+def test_the_same_answer_by_another_account_does_not_block_the_post(env, tmp_path):
+    env.question(1, author="me")
+    env.gh.add_comment(1, 5, "bob", render_answer("A.", "x", [], True))
     env.stdin("y")
     assert answer(env, tmp_path) == 0 and len(env.gh.posted_comments) == 1
 
@@ -158,3 +167,29 @@ def test_the_length_limit(env, tmp_path, over, status):
     env.stdin("y")
     assert answer(env, tmp_path, text="x" * (MAX_DONATED_ANSWER_CHARS + over)) == status
     assert len(env.gh.posted_comments) == 1 - over
+
+
+def at_the_prompt(env, do):
+    """Type y, running `do` as the program reads it."""
+    stream = env.stdin("y")
+    read = stream.readline
+    stream.readline = lambda: (do(), read())[1]
+
+
+@pytest.mark.parametrize("changed", [{"state": "closed"}, {"user": {"login": "ann"}}, {"user": None}])
+def test_a_question_that_changed_while_the_prompt_waited_gets_no_post(env, tmp_path, changed):
+    env.question(1, author="me")
+    at_the_prompt(env, lambda: env.gh.issues[1].update(changed))
+    assert answer(env, tmp_path) == 1
+    assert env.err() == "Question 1 changed on GitHub while you were reading. Nothing was posted. Run this again.\n"
+    assert env.gh.posted_comments == []
+
+
+@pytest.mark.parametrize("login", ["me", "Me"])
+def test_the_question_is_read_once_between_y_and_the_post(env, tmp_path, login):
+    env.gh.login = login
+    env.question(1, author=login)
+    before = []
+    at_the_prompt(env, lambda: before.extend(env.gh.calls))
+    assert answer(env, tmp_path) == 0
+    assert [c[:2] for c in env.gh.calls[len(before):]] == [("get_question", 1), ("create_comment", 1)]

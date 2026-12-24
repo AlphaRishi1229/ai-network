@@ -473,7 +473,7 @@ def _donate(ctx: Context, args: argparse.Namespace) -> int:
             return _refuse(
                 ctx,
                 f"The question was posted as #{number} but the answer was not: {one_line(e)}."
-                f" Add it with: ainet answer {number} --answer-file FILE --model NAME",
+                f" Add it with ainet answer {number}, giving the same --answer-file, --model and any --source.",
             )
     print(f"Posted question {number}.", file=ctx.stdout)
     return 0
@@ -526,6 +526,13 @@ def _answer(ctx: Context, args: argparse.Namespace) -> int:
     )
     if status is not None:
         return status
+    # The local copy authorised this, but the post goes to GitHub, which may differ by now.
+    issue = ctx.gh.get_question(number)
+    author = issue["user"] and issue["user"]["login"].lower()
+    if author != viewer or issue["state"] != "open":
+        return _refuse(
+            ctx, f"Question {number} changed on GitHub while you were reading. Nothing was posted. Run this again."
+        )
     ctx.gh.create_comment(number, body)
     print(f"Posted your answer on question {number}. See it with: ainet check {number}", file=ctx.stdout)
     return 0
@@ -656,7 +663,7 @@ def _report_settings(ctx: Context, path: Path, cfg: Config) -> int:
         )
         return 1
     if cfg.answer_model:
-        print("It is path 1 (volunteer): answer, search and donate.", file=ctx.stdout)
+        print("It is path 1 (volunteer): serve, search and donate.", file=ctx.stdout)
     else:
         print("It is path 2 (search and donate): search and donate, without serve.", file=ctx.stdout)
     models = _installed_models(ctx, cfg)
@@ -682,9 +689,9 @@ def _report_settings(ctx: Context, path: Path, cfg: Config) -> int:
             result = "installed."
         print(one_line(f"{model}: {result}"), file=ctx.stdout)
     if cannot_write:
-        print(f"To answer:\n{_ANSWER_STEPS}", file=ctx.stdout)
+        print(f"To volunteer:\n{_ANSWER_STEPS}", file=ctx.stdout)
     elif not cfg.answer_model:
-        print(f"To answer as well:\n{_ANSWER_STEPS}", file=ctx.stdout)
+        print(f"To volunteer as well:\n{_ANSWER_STEPS}", file=ctx.stdout)
     return status
 
 

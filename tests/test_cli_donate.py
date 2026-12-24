@@ -132,7 +132,7 @@ def test_donate_reports_an_orphan_question(env, tmp_path):
     number = max(env.gh.issues)
     assert env.err() == (
         f"The question was posted as #{number} but the answer was not: boom."
-        f" Add it with: ainet answer {number} --answer-file FILE --model NAME\n"
+        f" Add it with ainet answer {number}, giving the same --answer-file, --model and any --source.\n"
     )
     assert "Posted question" not in env.out()
 

@@ -114,7 +114,9 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
         first = min(datetime.fromisoformat(a.created_at) for a in pool)
         minutes.append(max((first - datetime.fromisoformat(q.created_at)).total_seconds() / 60, 0))
         volunteers.update(a.author for a in pool if age(a.created_at) < _WEEK)
-        agreed.append(agreement(pool + own, got, members))  # models can vote for the asker's answer too
+        first_three = sorted(here, key=lambda a: (a.created_at, a.comment_id))[:3]
+        # Models vote at three answers, so an asker's answer added later was not on the ballot.
+        agreed.append(agreement(pool + [a for a in own if a in first_three], got, members))
         worked.append(verdict)
         pool_verdicts += [useful for _, useful in _verdicts(pool, got, members)]
 
