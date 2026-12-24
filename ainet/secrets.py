@@ -2,17 +2,23 @@
 import re
 
 _PATTERNS = {
-    "api-key": re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]{20,}"),
+    "api-key": re.compile(r"(?<![A-Za-z0-9])(?:sk-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{16,})"),
     "github-token": re.compile(r"gh[opusr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{20,}"),
-    "aws-access-key": re.compile(r"AKIA[0-9A-Z]{16}"),
-    "private-key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    "aws-access-key": re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}"),
+    "private-key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"),
+    # the lookbehind allows one start per run, which keeps long runs linear
+    "jwt": re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}"),
+    "bearer-token": re.compile(r"Bearer\s+[A-Za-z0-9._~+/-]{20,}"),
+    "url-credentials": re.compile(r"://[^/\s:@]+:[^/\s:@]{6,}@"),
 }
 
-_NAME = r"(?:api[_-]?key|secret|password|passwd|token)"
-# The rest of the name stops at the next keyword, and the value is only peeked at (at most 200
-# characters), so long runs of names stay linear and one assignment cannot swallow the next.
+# A name that ends in a keyword, then an optional closing quote and bracket, then the separator,
+# which may carry a type annotation. The value is only peeked at (at most 200 characters), so one
+# assignment cannot swallow the next and long input stays linear.
 _ASSIGNMENT = re.compile(
-    rf"{_NAME}(?:(?!{_NAME})[A-Za-z0-9_])*+[\"']?[ \t]*(?::=|[:=])[ \t]*[\"']?"
+    r"(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|passw(?:or)?d|token)"
+    r"(?:[\"']\]?)?[ \t]*"
+    r"(?:(?::[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*)?=|:=|:)[ \t]*[\"']?"
     r"(?=([A-Za-z0-9+/_=-]{8,200}+)(?![(\[]|\.[A-Za-z0-9_]))",
     re.IGNORECASE,
 )

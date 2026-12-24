@@ -19,13 +19,27 @@ from ainet.secrets import find_secrets
     ("MYSQL_PASSWD=pa55word_prod", "assignment"),
     ('"ApiKey": "AIzaSyD4x9Qk2Lm8Nn3Pp5Rr7"', "assignment"),
     ("x-api-key: 4f9a1c2e8b7d6a05", "assignment"),
-    ("secret_key_v2_prod=abcd1234", "assignment"),
     # an earlier name must not swallow the assignment that follows it
     ("token=mysecretpassword: abc12345xyz", "assignment"),
     ("password=" + "a1"*300, "assignment"),
     ("sk-ant-api03-Ab1_cd2-" + "x"*30, "api-key"), ('key="sk-' + "a"*30 + '"', "api-key"),
     ("password = hunter2hunter2.", "assignment"), ("password = hunter2hunter2. Then log in.", "assignment"),
     ('token := "abc12345defg"', "assignment"),
+    ('os.environ["API_KEY"] = "abc123def456"', "assignment"),
+    ("os.environ['API_KEY'] = 'abc123def456'", "assignment"),
+    ('password: str = "hunter2hunter2"', "assignment"), ('password: str="hunter2hunter2"', "assignment"),
+    ("password: Base64Str", "assignment"), ("secret: dGhpc2lzYTFzZWNyZXQ=", "assignment"),
+    ("AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "assignment"),
+    ("accessKey: abcd1234efgh", "assignment"), ("access-key = abcd1234efgh", "assignment"),
+    ("SECRET_KEY=abcd1234efgh", "assignment"), ("secretkey=abcd1234efgh", "assignment"),
+    ("passwd = abcd1234efgh", "assignment"),
+    ("-----BEGIN PGP PRIVATE KEY BLOCK-----", "private-key"),
+    ("ASIA" + "B"*16, "aws-access-key"),
+    ("sk_live_" + "a1"*8, "api-key"),
+    ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.c2lnbmF0dXJl", "jwt"),
+    ("Authorization: Bearer abcDEF123._~+/-abcDEF", "bearer-token"), ("Bearer\t" + "a"*20, "bearer-token"),
+    ("postgres://admin:s3cretpw@db.example.com:5432/app", "url-credentials"),
+    ("https://bob:ghijkl@example.com", "url-credentials"),
 ])
 def test_patterns(text, name): assert name in find_secrets(text)
 
@@ -41,25 +55,39 @@ def test_patterns(text, name): assert name in find_secrets(text)
     "sk-" + "a"*19, "ghp_" + "a"*35, "github_pat_" + "a"*19, "AKIA" + "A"*15, "password = abc1234",
     "-----BEGIN PUBLIC KEY-----",
     "task-specific-instruction-tuning", "risk-based-authentication-flow",
-    "token = response2._json", "secret = config_v2.2fa",
+    "token = response2._json", "secret = config_v2.2fa", "token = response2.json()",
+    "token = 12345678",
+    # the name has to end with a keyword
+    "tokenizer = T5TokenizerFast", "tokenizer: cl100k_base", "tokenizer_name: meta-llama/Llama-3-8B",
+    'PASSWORD_HASHER = "pbkdf2_sha256"', "secretName: my-tls-secret-2024", "token_ids = input_ids_2",
+    "Authorization: Bearer <token>", "https://example.com/path?a=1", "git@github.com:o/r.git",
+    "postgres://localhost:5432/db",
+    "sk_live_" + "a"*15, "risk_live_" + "a"*20, "Bearer " + "a"*19, "https://bob:abcde@example.com",
+    "xeyJ" + "a"*10 + ".eyJ" + "a"*10, "eyJ" + "a"*9 + ".eyJ" + "a"*10,
 ])
 def test_ordinary_text_and_code_are_not_flagged(text): assert find_secrets(text) == []
 
 
 def test_names_come_once_each_in_a_fixed_order():
     text = "\n".join([
-        "password = hunter2hunter2", "-----BEGIN EC PRIVATE KEY-----", "AKIA" + "A"*16,
+        "password = hunter2hunter2", "https://bob:ghijkl@example.com", "Bearer " + "a"*20,
+        "eyJ" + "a"*10 + ".eyJ" + "a"*10, "-----BEGIN EC PRIVATE KEY-----", "AKIA" + "A"*16,
         "ghp_" + "a"*36, "sk-" + "a"*30,
     ])
     assert find_secrets(text + "\n" + text) == [
-        "api-key", "github-token", "aws-access-key", "private-key", "assignment"]
+        "api-key", "github-token", "aws-access-key", "private-key",
+        "jwt", "bearer-token", "url-credentials", "assignment"]
 
 
 @pytest.mark.parametrize("text", [
     "a"*200_000, "-"*200_000, "="*200_000, " "*200_000,
     # not single characters, but these are what make a naive pattern quadratic
     "token"*40_000, "token="*33_000 + ".", "token" + " "*200_000, "-----BEGIN " + "A"*200_000,
-], ids=["a", "dash", "equals", "space", "names", "assignments", "gap", "begin"])
+    "eyJ"*70_000, ".eyJ"*50_000, "eyJ" + "a"*200_000, "Bearer " * 30_000, "Bearer" + " "*200_000,
+    "://"*70_000, "://a:" + "a"*200_000, "token:"*33_000, "token:" + " "*200_000, "token: " + "a"*200_000,
+], ids=["a", "dash", "equals", "space", "names", "assignments", "gap", "begin",
+        "jwt-run", "jwt-dots", "jwt-long", "bearers", "bearer-gap",
+        "urls", "url-long", "annotations", "annotation-gap", "annotation-long"])
 def test_long_input_is_fast(text):
     start = time.perf_counter()
     find_secrets(text)
