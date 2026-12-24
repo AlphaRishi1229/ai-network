@@ -562,3 +562,18 @@ def test_recording_a_generation_does_not_rely_on_the_cap_check_having_run(env, m
     env.question(1, author="ann")
     assert serve_once(**env.args) == [Action("answered", 1, "")]
     assert env.args["state"].spent == {"ann": [NOW]}
+
+
+def test_the_askers_own_answer_is_one_of_the_three(env):
+    env.question(1, author="ann", answer_authors=["bob", "cat"])
+    env.question(2, author="ann", answer_authors=["bob", "cat"])
+    env.gh.add_comment(1, 199, "ann", render_answer("mine", "human", [], True))
+    assert answered(serve_once(**env.args)) == [2]
+
+
+def test_the_askers_own_answer_arriving_meanwhile_stops_a_fourth(env):
+    env.question(1, author="ann", answer_authors=["bob", "cat"])
+    mine = render_answer("mine", "human", [], True)
+    env.gh.on_list_comments(1, lambda: env.gh.add_comment(1, 199, "ann", mine))
+    args = env.args | {"cfg": replace(env.cfg, vote_wait_hours=100)}
+    assert serve_once(**args) == [Action("skipped", 1, "it has enough answers")] and env.gh.posted_comments == []

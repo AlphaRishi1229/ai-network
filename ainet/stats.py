@@ -27,6 +27,7 @@ class Stats:
     by_type: dict[str, tuple[int, tuple[int, int]]]  # type -> (pool questions, its share of `questions_worked`)
     judged_of_answered: tuple[int, int]
     pool_answers_worked: tuple[int, int]  # of the pool answers someone judged
+    # A donated answer is one marked donated by its question's author, whether or not the question is donated.
     donated_answers_worked: tuple[int, int]  # of the donated answers someone judged
     agreement: tuple[int, int]
     median_minutes: float | None
@@ -89,15 +90,15 @@ def compute_stats(store: Store, asks_log: Path, members: set[str], now: str) -> 
     for q in store.questions():
         here, got = answers[q.number], reactions[q.number]
 
+        # Marked donated by anyone but the asker counts nowhere.
+        own = [a for a in here if a.donated and a.author == q.author]
+        donors.update(a.author for a in own)
+        for a, useful in _verdicts(own, got, members):
+            donated_verdicts.append(useful)
+            if useful:
+                credit[a.author] += 1
         if q.donated:
-            # A donated answer is one on its author's own donated question; any other marked donated counts nowhere.
-            own = [a for a in here if a.donated and a.author == q.author]
-            donors.update(a.author for a in own)
             donations += bool(own)
-            for a, useful in _verdicts(own, got, members):
-                donated_verdicts.append(useful)
-                if useful:
-                    credit[a.author] += 1
             continue
 
         week = age(q.created_at) // _WEEK

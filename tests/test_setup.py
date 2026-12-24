@@ -360,7 +360,7 @@ BOTH = 'answer_model = "gemma4:12b"\nembed_model = "embeddinggemma"\n'
 @pytest.mark.parametrize("extra, says", [
     (BOTH, "It is path 1 (volunteer): answer, search and donate.\n"),
     ('embed_model = "embeddinggemma"\n', "It is path 2 (search and donate): search and donate, no answering.\n"),
-    ("", "It is path 3 (donate only): donate, check, verdict, sync and stats.\n"),
+    ("", "It is path 3 (donate only): donate, answer, check, verdict, sync and stats.\n"),
 ])
 def test_readiness_is_said_only_after_the_checks_pass(setup, extra, says):
     setup.existing(OWN + extra)

@@ -310,3 +310,12 @@ def test_stats_prints_the_types_in_their_order(env):
 
 def test_stats_with_no_pool_questions_says_so(env):
     assert env.run("stats") == 0 and "Pool questions by type: none\n" in env.out()
+
+
+def test_the_askers_donated_answer_on_a_pool_question_counts_as_donated_not_as_pool(store, tmp_path):
+    add_q(store, 1)  # asked by ann, not donated
+    add_a(store, 101, 1, author="ann", donated=True, reactions=[("bob", "+1"), ("cat", "rocket")])
+    s = stats(store, tmp_path)
+    assert (s.donors, s.donated_answers_worked, s.credit, s.donated_questions) == (1, (1, 1), {"ann": 1}, 0)
+    assert (s.questions_worked, s.judged_of_answered, s.pool_answers_worked) == ((0, 0), (0, 0), (0, 0))
+    assert (s.agreement, s.unanswered_pool, s.median_minutes, s.volunteers_7d) == ((0, 0), 1, None, 0)
