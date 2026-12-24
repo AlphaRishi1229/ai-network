@@ -1,6 +1,10 @@
+import time
+
 import pytest
 
-from ainet.format import MARKER_A, MARKER_Q, fence_for, parse_post, render_answer, render_question, title_for
+from ainet.format import (
+    MARKER_A, MARKER_Q, MAX_BACKTICK_RUN, PostError, fence_for, parse_post, render_answer, render_question, title_for,
+)
 
 
 def fenced(content, marker=MARKER_Q, fence="```"):
@@ -87,7 +91,8 @@ def test_fence_is_longer_than_any_backtick_run(content, n):
 
 
 TRICKY = ["plain", "ping @octocat, see #5 and https://github.com/o/r/issues/3", "```python\nprint(1)\n```", "````\n```\n````",
-          "line\n---\nline", "<!-- ainet:answer v1 -->", "\n\nleading and trailing\n\n", "a\r\nb", "`", "``````````", "ends with fence\n```"]
+          "line\n---\nline", "<!-- ainet:answer v1 -->", "\n\nleading and trailing\n\n", "a\r\nb", "`", "``````````", "ends with fence\n```",
+          "`" * 32, "a\n" + "`" * 32 + "\n@octocat"]
 CARRIAGE_RETURNS = ["a\r", "a\r\r", "a\r\n", "\r\n\r\n", "a\r\r\nb", "a\rb", "a\r\n\r"]
 
 
@@ -159,6 +164,37 @@ def test_never_raises_on_junk(body):
     assert parse_post(body) is None
 
 
-def test_huge_fenced_body_parses():
-    text = (HUGE + "\n") * 2
-    assert parse_post(render_question(text)).text == text
+@pytest.mark.parametrize(
+    "body",
+    [fenced("---\nq", fence=HUGE), fenced(f"---\n{HUGE}\n@octocat"), fenced(f"---\nq {HUGE}", fence=HUGE)],
+    ids=["huge-fence", "huge-inner-line", "huge-fence-and-run"],
+)
+def test_a_million_backticks_are_refused_quickly(body):
+    start = time.perf_counter()
+    assert parse_post(body) is None
+    assert time.perf_counter() - start < 1
+
+
+def test_a_run_of_32_backticks_is_the_longest_posted():
+    assert MAX_BACKTICK_RUN == 32 and issubclass(PostError, ValueError)
+    run = "`" * 32
+    body = render_answer(run, model=run, sources=[], donated=False)
+    assert body.split("\n")[1] == "`" * 33 + "text"
+    assert (parse_post(body).text, parse_post(body).fields["model"]) == (run, run)
+
+
+@pytest.mark.parametrize("render", [
+    lambda run: render_question(run),
+    lambda run: render_question(f"a {run} b"),
+    lambda run: render_answer(run, "m", [], False),
+    lambda run: render_answer("a", run, [], False),
+    lambda run: render_answer("a", "m", [run], False),
+], ids=["question", "question-inline", "answer", "model", "sources"])
+def test_a_longer_backtick_run_is_refused(render):
+    with pytest.raises(PostError, match="^a run of more than 32 backticks cannot be posted$"):
+        render("`" * 33)
+
+
+def test_a_hand_written_fence_longer_than_33_is_not_a_post():
+    assert parse_post(fenced("---\nq", fence="`" * 33)).text == "q"
+    assert parse_post(fenced("---\nq", fence="`" * 34)) is None

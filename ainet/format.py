@@ -6,6 +6,12 @@ from dataclasses import dataclass
 MARKER_Q = "<!-- ainet:question v1 -->"
 MARKER_A = "<!-- ainet:answer v1 -->"
 _KINDS = {MARKER_Q: "question", MARKER_A: "answer"}
+# GitHub caps an opening fence at 255 backticks, so a much longer one is closed by a shorter line inside it.
+MAX_BACKTICK_RUN = 32
+
+
+class PostError(ValueError):
+    """Text that cannot be posted as it is."""
 
 
 @dataclass(frozen=True)
@@ -30,6 +36,8 @@ def _render(marker: str, fields: dict[str, str], text: str) -> str:
     content = "\n".join([*header, "", "---", text])
     # Fenced, so GitHub makes no mention, issue reference, link or HTML out of any of it.
     fence = fence_for(content)
+    if len(fence) > MAX_BACKTICK_RUN + 1:
+        raise PostError(f"a run of more than {MAX_BACKTICK_RUN} backticks cannot be posted")
     return "\n".join([marker, fence + "text", content, fence])
 
 
@@ -58,7 +66,7 @@ def parse_post(body: str) -> Post | None:
     if len(lines) < 3 or lines[0] not in _KINDS:
         return None
     marker, opening, *lines, fence = lines
-    if len(fence) < 3 or fence.strip("`") or opening not in (fence, fence + "text"):
+    if not 3 <= len(fence) <= MAX_BACKTICK_RUN + 1 or fence.strip("`") or opening not in (fence, fence + "text"):
         return None
     # A line of that many backticks would end the block early, leaving what follows live on GitHub.
     if "---" not in lines or any(len(line) >= len(fence) and not line.strip("`") for line in lines):
